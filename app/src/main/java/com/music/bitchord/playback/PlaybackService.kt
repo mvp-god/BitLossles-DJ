@@ -784,6 +784,8 @@ class PlaybackService : MediaLibraryService() {
     private var discordPresenceUp = false
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var radioDj: com.music.bitchord.playback.dj.RadioDj? = null
+    private var radioDjJob: Job? = null
 
     /** Canonical context owner for the active local bounded album/playlist. */
     private val boundedContextRegistry = ContextRegistry { snapshot ->
@@ -1433,6 +1435,13 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
+        radioDj = com.music.bitchord.playback.dj.RadioDj(this)
+        radioDjJob = scope.launch {
+            while (true) {
+                runCatching { radioDj?.tick(player, !speakers.active && !ListenTogether.state.value.inParty && AppSettings.bitPerfectMode.value == BitPerfectMode.OFF && crossfade?.isTransitioning() != true && versionSwapJob?.isActive != true) }
+                delay(250L)
+            }
+        }
 
         if (com.music.bitchord.data.innertube.Innertube.cookie == null) {
             com.music.bitchord.data.innertube.Innertube.cookie = com.music.bitchord.auth.AuthStore(this).cookie
@@ -8656,6 +8665,9 @@ class PlaybackService : MediaLibraryService() {
 
 
     override fun onDestroy() {
+        radioDjJob?.cancel()
+        radioDj?.close()
+        radioDj = null
         crossfade?.cancelAutoMixVisual()
         invalidateQueueUndo()
         queueUndoRestoreBatch = null

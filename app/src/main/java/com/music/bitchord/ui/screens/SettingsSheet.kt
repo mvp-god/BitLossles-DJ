@@ -460,6 +460,7 @@ fun SettingsScreen(
             .padding(contentPadding),
     ) {
         SettingsPageTitle(stringResource(section?.title ?: R.string.settings))
+        if (section == null && !searching) RadioDjSettings()
         if (section == null) {
             SearchField(
                 query = searchQuery,
