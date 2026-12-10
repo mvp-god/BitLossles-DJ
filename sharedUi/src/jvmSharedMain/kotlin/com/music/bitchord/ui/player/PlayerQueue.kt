@@ -397,6 +397,28 @@ internal fun InlineQueue(
     val tracks = remember(queue, currentIndex, showHistory) { splitQueue(queue, currentIndex, showHistory) }
     // A host that hands in no selection gets no Select button; this one just stays inactive.
     val selectionState = selection ?: remember { QueueSelectionState() }
+    // At most one request per scroll gesture, even if the server returns nothing.
+    val latestRadioMode by rememberUpdatedState(smartRadioMode)
+    val latestRadioCallback by rememberUpdatedState(onSmartRadioMode)
+    val latestRadioCanLoad by rememberUpdatedState(gesturesEnabled && !controlsLocked &&
+        autoplayEnabled && !smartRadioBusy && !selectionState.active &&
+        tracks.autoplay.size < com.music.bitchord.playback.SmartRadioRanker.MAX_PENDING)
+    LaunchedEffect(listState) {
+        var requested = false
+        snapshotFlow {
+            listState.isScrollInProgress to listState.layoutInfo.visibleItemsInfo.any { it.key == "smart-radio-more" }
+        }.collect { (scrolling, nearEnd) ->
+            if (!scrolling) requested = false
+            else if (nearEnd && !requested && latestRadioCanLoad) {
+                val mode = latestRadioMode
+                val callback = latestRadioCallback
+                if (mode != null && callback != null) {
+                    requested = true
+                    callback(mode)
+                }
+            }
+        }
+    }
     val canAddAll = onAddAllToPlaylist != null
     val allTracks = remember(tracks) { tracks.rows }
     val latestTracks by rememberUpdatedState(tracks)
@@ -662,13 +684,23 @@ internal fun InlineQueue(
                                 }
                             }
                             if (smartRadioBusy || smartRadioMessage.isNotBlank()) Text(smartRadioMessage, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodySmall)
-                            if (smartRadioMode == com.music.bitchord.data.model.SmartRadioMode.POPULAR) Text("Canciones destacadas de artistas relacionados", color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.bodySmall)
+                            if (smartRadioMode == com.music.bitchord.data.model.SmartRadioMode.POPULAR) Text("Populares relacionadas con la radio", color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
                 if (autoplayEnabled || tracks.autoplay.isNotEmpty()) {
                     queueSection(tracks.autoplay, QueueSection.AUTOPLAY, drag, controlsLocked, jumpTo, onSongMenu,
                         swipesEnabled, reduceAnimation, canCommitSwipe, commitSwipe, selectionState)
+                }
+                if (smartRadioMode != null && onSmartRadioMode != null && autoplayEnabled && !selectionState.active) {
+                    item(key = "smart-radio-more") {
+                        val canLoad = gesturesEnabled && !controlsLocked && !smartRadioBusy &&
+                            tracks.autoplay.size < com.music.bitchord.playback.SmartRadioRanker.MAX_PENDING
+                        TextButton(onClick = { onSmartRadioMode(smartRadioMode) }, enabled = canLoad,
+                            modifier = Modifier.fillMaxWidth()) {
+                            Text(if (smartRadioBusy) "Buscando…" else if (canLoad) "Cargar más recomendaciones" else "Radio continua", color = Color.White)
+                        }
+                    }
                 }
             }
             // The held row, drawn over the list where the finger is. Positioned

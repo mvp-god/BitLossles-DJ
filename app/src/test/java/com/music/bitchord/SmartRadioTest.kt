@@ -4,21 +4,33 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.SmartRadioMode
 import com.music.bitchord.playback.SmartRadioRanker
 import org.junit.Test
-import org.junit.Assert.assertEquals
+import org.junit.Assert.*
 
 class SmartRadioTest {
     private fun s(id: String, artist: String = id, title: String = id) = Song(id, title, artist, null)
     private val seed = s("seed")
     private val a = s("a")
     private val b = s("b")
-    private val c = s("c")
-    private fun select(mode: SmartRadioMode, existing: List<Song> = emptyList()) =
-        SmartRadioRanker.select(mode, seed, existing, listOf(a,b,c), listOf(a), setOf("b"), setOf("c"), listOf(c,b), 10)
-    @Test fun knownOnly() { assertEquals(listOf(a,b), select(SmartRadioMode.KNOWN)) }
-    @Test fun discoveryExcludesKnownAndDislikes() {
-        assertEquals(emptyList<Song>(), select(SmartRadioMode.DISCOVER))
-        assertEquals(listOf(b), SmartRadioRanker.select(SmartRadioMode.DISCOVER, seed, emptyList(), listOf(a,b), listOf(a), emptySet(), emptySet(), emptyList(), 10))
+    private val rock = s("rock")
+    private fun pick(mode: SmartRadioMode, evidence: List<Song>, existing: List<Song> = emptyList(), known: List<Song> = emptyList()) =
+        SmartRadioRanker.select(mode, seed, existing, listOf(a,b), known, emptySet(), emptySet(), evidence, 20, moodEvidence=evidence)
+    @Test fun removesKnownCategory() { assertFalse(SmartRadioMode.entries.any { it.name == "KNOWN" }) }
+    @Test fun discoveryNeverImportsHistory() { assertEquals(listOf(b), pick(SmartRadioMode.DISCOVER, emptyList(), known=listOf(a,rock))) }
+    @Test fun popularityRequiresRadioMembership() { assertEquals(listOf(b), pick(SmartRadioMode.POPULAR,listOf(rock,b))) }
+    @Test fun moodRequiresBothSources() {
+        for (mode in listOf(SmartRadioMode.PARTY,SmartRadioMode.RELAX,SmartRadioMode.SAD)) {
+            assertEquals(listOf(b), pick(mode,listOf(rock,b)))
+            assertTrue(pick(mode,listOf(rock)).isEmpty())
+        }
     }
-    @Test fun popularUsesSourceShelf() { assertEquals(listOf(b), select(SmartRadioMode.POPULAR)) }
-    @Test fun respectsProtectedQueue() { assertEquals(listOf(b), select(SmartRadioMode.ALL, listOf(a))) }
+    @Test fun respectsProtectedQueue() { assertEquals(listOf(b), pick(SmartRadioMode.ALL,emptyList(),listOf(a))) }
+    @Test fun labelsAreMatchedExactly() {
+        assertTrue(SmartRadioRanker.matches(SmartRadioMode.SAD,"Melancólicas"))
+        assertFalse(SmartRadioRanker.matches(SmartRadioMode.PARTY,"Rock Party"))
+    }
+    @Test fun pendingTargetIsBounded() {
+        assertEquals(20,SmartRadioRanker.target(4,false))
+        assertEquals(40,SmartRadioRanker.target(20,true))
+        assertEquals(60,SmartRadioRanker.target(55,true))
+    }
 }

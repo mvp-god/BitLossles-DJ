@@ -653,6 +653,20 @@ object YtMusicRepository {
      * [preferVideo] takes each song YouTube pairs with its music video as the
      * video — a station played on from a video stays videos.
      */
+    suspend fun radioPage(videoId: String, preferVideo: Boolean = false): Result<InnertubeParser.RadioPage> =
+        call("radioPage:$videoId:$preferVideo") {
+            InnertubeParser.parseRadioPage(Innertube.next(videoId), preferVideo)
+        }
+
+    suspend fun radioFilteredPage(videoId: String, filter: InnertubeParser.RadioFilter, preferVideo: Boolean): Result<InnertubeParser.RadioPage> =
+        call("radioFiltered:$videoId:${filter.label}") {
+            InnertubeParser.parseRadioPage(Innertube.nextPlaylist(filter.playlistId ?: "RDAMVM$videoId",
+                filter.videoId ?: videoId, filter.params), preferVideo)
+        }
+
+    suspend fun radioMore(token: String, preferVideo: Boolean): Result<InnertubeParser.RadioPage> =
+        call("radio:more") { InnertubeParser.parseRadioPage(Innertube.nextRadioContinuation(token), preferVideo) }
+
     suspend fun radio(videoId: String, preferVideo: Boolean = false): Result<List<Song>> =
         call("radio:$videoId:$preferVideo") {
             InnertubeParser.parseWatchQueue(Innertube.next(videoId), preferVideo = preferVideo)

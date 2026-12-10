@@ -3526,6 +3526,11 @@ class PlaybackService : MediaLibraryService() {
      * PartySync user-intent path.
      */
     private fun startBoundedContext(args: Bundle) {
+        smartRadioGeneration++
+        smartStation = null
+        smartPendingTarget = SmartRadioRanker.TARGET
+        SmartRadioSession.mode.value = com.music.bitchord.data.model.SmartRadioMode.ALL
+        SmartRadioSession.message.value = ""
         val requestToken = args.getString(EXTRA_BOUNDED_CONTEXT_SONGS) ?: return
         val request = BoundedContextRequests.take(requestToken) ?: return
         val result = prepareBoundedContext(request) ?: return
@@ -3843,41 +3848,18 @@ class PlaybackService : MediaLibraryService() {
 
     private var smartRadioGeneration = 0L
 
-    private suspend fun smartRadioTracks(
-        existing: List<Song>, seed: Song, mode: com.music.bitchord.data.model.SmartRadioMode, limit: Int,
-    ): List<Song> {
-        if (mode == com.music.bitchord.data.model.SmartRadioMode.ALL)
-            return loadAutoplayTracks(existing, seed, limit).getOrThrow()
-        val youtubeId = youtubeSeedFor(seed) ?: return emptyList()
-        val videos = seed.isVideo && youtubeId == seed.videoId && !MusicOnlyPlayback.isActive()
-        val related = YtMusicRepository.radio(youtubeId, preferVideo = videos).getOrThrow()
-        val known = if (mode == com.music.bitchord.data.model.SmartRadioMode.KNOWN ||
-            mode == com.music.bitchord.data.model.SmartRadioMode.DISCOVER) {
-            val local = com.music.bitchord.data.stats.ListeningStats.summary(
-                com.music.bitchord.data.stats.ReplayPeriod.ALL_TIME
-            ).songs.map { it.song }
-            val remote = if (com.music.bitchord.data.innertube.Innertube.cookie != null)
-                withTimeoutOrNull(4000L) { YtMusicRepository.recentHistory().getOrNull() }.orEmpty()
-            else emptyList()
-            local + remote + cachedLikedSongs()
-        } else emptyList()
-        val ratings = com.music.bitchord.data.LikeState.overrides.value
-        val popular = if (mode == com.music.bitchord.data.model.SmartRadioMode.POPULAR) {
-            // The artist landing page's ordered song shelf, not invented stream counts.
-            val artists = (listOfNotNull(seed.artistId) + related.mapNotNull { it.artistId }).distinct().take(3)
-            artists.flatMap { id ->
-                withTimeoutOrNull(5000L) { YtMusicRepository.artistLanding(id).getOrNull()?.songs?.take(8) }.orEmpty()
-            }
-        } else emptyList()
-        return SmartRadioRanker.select(mode, seed, existing, related, known,
-            ratings.filterValues { it == LikeStatus.LIKE }.keys,
-            ratings.filterValues { it == LikeStatus.DISLIKE }.keys,
-            popular, limit, videos).map {
+    private var smartStation: SmartRadioStation? = null
+    private var smartPendingTarget = SmartRadioRanker.TARGET
+    private fun autoTarget(party: ListenTogether.State): Int =
+        if (!party.inParty) smartPendingTarget else MAX_QUEUED_AUTOPLAY
+
+    private suspend fun smartRadioTracks(existing: List<Song>, station: SmartRadioStation, limit: Int): List<Song> =
+        station.tracks(existing, limit).map {
+            val seed = station.seed
             it.copy(radioName = seed.radioName, playbackSource = seed.playbackSource,
                 playbackSourceType = seed.playbackSourceType, playbackSourceId = seed.playbackSourceId)
                 .let { song -> with(QueueCoordinator) { song.asQueueEntry(QueueTier.AUTOPLAY) } }
         }
-    }
 
     /** Fetch first; replace only the future automatic tail, never the playing entry or manual/context rows. */
     private suspend fun changeSmartRadio(mode: com.music.bitchord.data.model.SmartRadioMode): Boolean {
@@ -3889,6 +3871,14 @@ class PlaybackService : MediaLibraryService() {
             SmartRadioSession.message.value = "No disponible durante esta transición o modo de reproducción."
             return false
         }
+        val more = smartStation?.mode == mode
+        val station = if (more) smartStation!! else SmartRadioStation(seedItem.toSong(), mode)
+        val ahead = (initial.currentMediaItemIndex + 1 until initial.mediaItemCount).count { initial.getMediaItemAt(it).fromAutoplay }
+        val target = SmartRadioRanker.target(ahead, more)
+        if (more && ahead >= target) {
+            SmartRadioSession.message.value = "La cola ya tiene suficientes canciones; se ampliará al avanzar."
+            return false
+        }
         val generation = ++smartRadioGeneration
         SmartRadioSession.busy.value = true
         SmartRadioSession.message.value = "Buscando recomendaciones…"
@@ -3898,10 +3888,10 @@ class PlaybackService : MediaLibraryService() {
         try {
             val seed = seedItem.toSong()
             val protected = (0 until initial.mediaItemCount).filter {
-                it <= initial.currentMediaItemIndex || !initial.getMediaItemAt(it).fromAutoplay
+                more || it <= initial.currentMediaItemIndex || !initial.getMediaItemAt(it).fromAutoplay
             }.map { initial.getMediaItemAt(it).toSong() }
-            val result = withTimeoutOrNull(30_000L) {
-                smartRadioTracks(protected, seed, mode, MAX_QUEUED_AUTOPLAY)
+            val result = withTimeoutOrNull(45_000L) {
+                smartRadioTracks(protected, station, if (more) target - ahead else target)
             }.orEmpty()
             val current = player
             if (current !== initial || current.currentMediaItem?.mediaId != seedItem.mediaId ||
@@ -3913,18 +3903,21 @@ class PlaybackService : MediaLibraryService() {
                 return false
             }
             val protectedNow = (0 until current.mediaItemCount).filter {
-                it <= current.currentMediaItemIndex || !current.getMediaItemAt(it).fromAutoplay
+                more || it <= current.currentMediaItemIndex || !current.getMediaItemAt(it).fromAutoplay
             }.map { current.getMediaItemAt(it).toSong() }
             val fresh = result.filterNot { song -> protectedNow.any { QueueBuilder.isSameRecording(it, song) } }
             if (fresh.isEmpty()) {
                 SmartRadioSession.message.value = "No hay suficientes coincidencias; se conservó la cola."
                 return false
             }
-            val oldIndices = (current.currentMediaItemIndex + 1 until current.mediaItemCount)
+            val oldIndices = if (more) emptyList() else (current.currentMediaItemIndex + 1 until current.mediaItemCount)
                 .filter { current.getMediaItemAt(it).fromAutoplay }
             // Add first so the current track is never temporarily the last item.
             current.addMediaItems(fresh.map { it.toMediaItem() })
             for (index in oldIndices.asReversed()) current.removeMediaItem(index)
+            smartStation = station
+            smartPendingTarget = target
+            station.markQueued(fresh)
             SmartRadioSession.mode.value = mode
             AppSettings.setAutoplay(true)
             if (AppSettings.dontRepeatSuggestions.value) sessionSongHistory += fresh
@@ -3997,6 +3990,16 @@ class PlaybackService : MediaLibraryService() {
             return
         }
         val current = exoPlayer.currentMediaItem?.toSong() ?: return
+        if (!party.inParty && smartStation == null && current.radioName != null) {
+            // Initial radio may preserve the currently playing MediaItem.
+            // The subsequent radio entries carry the original source id.
+            val anchorId = current.playbackSourceId
+            val anchor = (0 until exoPlayer.mediaItemCount).asSequence()
+                .map { exoPlayer.getMediaItemAt(it).toSong() }
+                .firstOrNull { it.videoId == anchorId } ?: current
+            smartStation = SmartRadioStation(anchor, com.music.bitchord.data.model.SmartRadioMode.ALL)
+            smartPendingTarget = SmartRadioRanker.TARGET
+        }
         if (AppSettings.dontRepeatSuggestions.value) sessionSongHistory += current
         // In a party the server's queue is the one being topped up, and this
         // player's copy of it lags behind by however long reconcile is held off
@@ -4005,7 +4008,7 @@ class PlaybackService : MediaLibraryService() {
         val queuedAutoplay = partyAutoplayWaiting(party, current.videoId)
             ?: (exoPlayer.currentMediaItemIndex + 1 until exoPlayer.mediaItemCount)
                 .count { exoPlayer.getMediaItemAt(it).fromAutoplay }
-        val needed = MAX_QUEUED_AUTOPLAY - queuedAutoplay
+        val needed = autoTarget(party) - queuedAutoplay
         if (needed <= 0) return
         if (autoplaySeed == current.videoId) return
         autoplaySeed = current.videoId
@@ -4040,10 +4043,11 @@ class PlaybackService : MediaLibraryService() {
                     val at = activePlayer.currentMediaItemIndex - seedBack
                     if (at >= 0) activePlayer.getMediaItemAt(at).toSong() else current
                 }
-                val result = if (activeParty.inParty || SmartRadioSession.mode.value == com.music.bitchord.data.model.SmartRadioMode.ALL) {
+                val station = smartStation.takeIf { !activeParty.inParty }
+                val result = if (station == null) {
                     loadAutoplayTracks(existing, seedSong, remaining)
                 } else {
-                    try { Result.success(smartRadioTracks(existing, seedSong, SmartRadioSession.mode.value, remaining)) }
+                    try { Result.success(withTimeoutOrNull(45_000L) { smartRadioTracks(existing, station, remaining) }.orEmpty()) }
                     catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (e: Exception) { Result.failure(e) }
                 }
@@ -4089,13 +4093,16 @@ class PlaybackService : MediaLibraryService() {
                         // snapshot the batch was picked against.
                         val queuedNow = (0 until latestPlayer.mediaItemCount)
                             .map { latestPlayer.getMediaItemAt(it).toSong() }
-                        val room = MAX_QUEUED_AUTOPLAY -
+                        val room = autoTarget(latestParty) -
                             (latestPlayer.currentMediaItemIndex + 1 until latestPlayer.mediaItemCount)
                                 .count { latestPlayer.getMediaItemAt(it).fromAutoplay }
                         val fresh = resolved
                             .filterNot { song -> queuedNow.any { QueueBuilder.isSameRecording(it, song) } }
                             .take(room.coerceAtLeast(0))
-                        if (fresh.isNotEmpty()) latestPlayer.addMediaItems(fresh.map { it.toMediaItem() })
+                        if (fresh.isNotEmpty()) {
+                            latestPlayer.addMediaItems(fresh.map { it.toMediaItem() })
+                            station?.markQueued(fresh)
+                        }
                     }
                     if (AppSettings.dontRepeatSuggestions.value) sessionSongHistory += resolved
                     return@launch
@@ -4109,6 +4116,10 @@ class PlaybackService : MediaLibraryService() {
                 // must not turn into a permanent background polling loop: it
                 // asks again every [AUTOPLAY_WATCHDOG_MS] only while this song
                 // plays at the end of the queue, and stops with it.
+                if (station != null) {
+                    SmartRadioSession.message.value = "Sin más coincidencias por ahora en ${station.mode.label}. Puedes volver a cargar."
+                    return@launch
+                }
                 val at = latestPlayer.currentMediaItemIndex
                 if (at < 0 || at != latestPlayer.mediaItemCount - 1) return@launch
                 if (emptyRefreshesRemaining-- > 0) {
@@ -4190,7 +4201,7 @@ class PlaybackService : MediaLibraryService() {
                 currentIndex = exoPlayer.currentMediaItemIndex,
                 itemCount = exoPlayer.mediaItemCount,
                 loadInProgress = autoplayLoadJob?.isActive == true,
-            ) && !(tailShrank && aheadNow < MAX_QUEUED_AUTOPLAY &&
+            ) && !(tailShrank && aheadNow < autoTarget(ListenTogether.state.value) &&
                 autoplayEnabled(ListenTogether.state.value) &&
                 exoPlayer.repeatMode != Player.REPEAT_MODE_ALL &&
                 autoplayLoadJob?.isActive != true)
@@ -7008,6 +7019,8 @@ class PlaybackService : MediaLibraryService() {
     /** Drop every service-side reference that could resurrect the former queue. */
     private fun beginRadioQueue() {
         smartRadioGeneration++
+        smartStation = null
+        smartPendingTarget = SmartRadioRanker.TARGET
         SmartRadioSession.mode.value = com.music.bitchord.data.model.SmartRadioMode.ALL
         SmartRadioSession.message.value = ""
         crossfade?.onSkipRequested()

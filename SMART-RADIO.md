@@ -1,3 +1,3 @@
-# Smart Radio experiment
+# Smart Radio Infinite
 
-Five session-scoped filters use actual radio candidates, listening history, likes and artist landing shelves. Popular is artist-shelf popularity, not a global chart. Discovery means not present in available history, not proof never heard. Future AUTOPLAY only; keep current track, user queue and context. Party/Cast and transitions reject changes. Moods not implemented. UI labels currently Spanish. Requires build and phone validation. No paid AI API. Existing DJ branch untouched.
+Seven filters; Known removed. Fixed original seed and server-provided continuation; no arbitrary history seeds. Native category chip when recognized, otherwise mood uses intersection of radio with curated category playlists; popular uses intersection with artist landing shelves; discovery excludes available listening history. No claims of exact genre or endless results; if exhausted retains previous queue. 20 pending target, more button adds up to 60. Native category payload support experimental. No changes to FM module. Requires device verification.

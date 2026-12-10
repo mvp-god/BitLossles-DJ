@@ -1353,6 +1353,25 @@ object InnertubeParser {
         return out.values.toList()
     }
 
+    data class RadioFilter(val label: String, val playlistId: String?, val videoId: String?, val params: String)
+    data class RadioPage(val songs: List<Song>, val continuation: String?, val filters: List<RadioFilter>)
+
+    /** Only consume filter endpoints and continuation tokens actually returned by the radio panel. */
+    fun parseRadioPage(root: JsonElement, preferVideo: Boolean = false): RadioPage {
+        val panel = collectRenderers(root, "playlistPanelRenderer").firstOrNull()
+            ?: collectRenderers(root, "playlistPanelContinuation").firstOrNull()
+            ?: collectRenderers(root, "appendContinuationItemsAction").firstOrNull()
+        val chips = collectRenderers(root, "chipCloudChipRenderer").mapNotNull { chip ->
+            val label = chip.o("text").runs().ifBlank { chip.o("title").runs() }
+            val endpoint = collectRenderers(chip, "watchEndpoint").firstOrNull()
+                ?: return@mapNotNull null
+            val params = endpoint.s("params")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            if (label.isBlank()) null else RadioFilter(label, endpoint.s("playlistId"), endpoint.s("videoId"), params)
+        }
+        return RadioPage(parseWatchQueue(panel ?: root, preferVideo = preferVideo),
+            panel?.let(::continuationToken), chips)
+    }
+
     /** One row of a watch queue as a [Song], or null for a row with no id or title. */
     private fun panelSong(renderer: JsonObject): Song? {
         val videoId = renderer.s("videoId") ?: return null
