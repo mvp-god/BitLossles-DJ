@@ -2640,7 +2640,14 @@ private fun BitChordApp(
                         it.memberId == playback.startedBy
                     }?.displayName?.takeIf(String::isNotBlank)
             }
+        val smartMode by com.music.bitchord.playback.SmartRadioSession.mode.collectAsStateWithLifecycle()
+        val smartBusy by com.music.bitchord.playback.SmartRadioSession.busy.collectAsStateWithLifecycle()
+        val smartMessage by com.music.bitchord.playback.SmartRadioSession.message.collectAsStateWithLifecycle()
         NowPlayingScreen(
+            smartRadioMode = if (partyState.inParty) null else smartMode,
+            smartRadioBusy = smartBusy,
+            smartRadioMessage = smartMessage,
+            onSmartRadioMode = { mode -> controller?.sendCustomCommand(androidx.media3.session.SessionCommand(com.music.bitchord.playback.ACTION_SMART_RADIO, android.os.Bundle.EMPTY), android.os.Bundle().apply { putString("mode", mode.name) }) },
             song = displayedSong,
             playedBy = playedBy,
             accountName = account?.name,

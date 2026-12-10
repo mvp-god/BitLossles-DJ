@@ -15,6 +15,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
@@ -341,6 +343,10 @@ internal fun InlineQueue(
     queue: List<Song>,
     currentIndex: Int,
     autoplayEnabled: Boolean,
+    smartRadioMode: com.music.bitchord.data.model.SmartRadioMode? = null,
+    smartRadioBusy: Boolean = false,
+    smartRadioMessage: String = "",
+    onSmartRadioMode: ((com.music.bitchord.data.model.SmartRadioMode) -> Unit)? = null,
     /**
      * Read-only: the party's running order is the host's while this is set, so
      * the queue is here to be looked at and scrolled, not worked.
@@ -638,6 +644,25 @@ internal fun InlineQueue(
                     AutoplayHeading(hasTracks = tracks.autoplay.isNotEmpty()) {
                         if (canAddAll && !selectionState.active && tracks.autoplay.isNotEmpty()) {
                             QueueAddAllButton(controlsLocked) { addAll(tracks.autoplay) }
+                        }
+                    }
+                }
+                if (smartRadioMode != null && onSmartRadioMode != null && !selectionState.active) {
+                    item(key = "smart-radio-filters") {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                            Text("Smart Radio", color = Color.White, style = MaterialTheme.typography.titleSmall)
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
+                                com.music.bitchord.data.model.SmartRadioMode.entries.forEach { mode ->
+                                    val selected = mode == smartRadioMode
+                                    Text(mode.label, color = if (selected) Color.Black else Color.White,
+                                        modifier = Modifier.padding(end = 6.dp).clip(RoundedCornerShape(24.dp))
+                                            .background(if (selected) Color.White else Color.White.copy(alpha = 0.16f))
+                                            .clickable(enabled = gesturesEnabled && !controlsLocked && !smartRadioBusy) { onSmartRadioMode(mode) }
+                                            .padding(horizontal = 14.dp, vertical = 9.dp))
+                                }
+                            }
+                            if (smartRadioBusy || smartRadioMessage.isNotBlank()) Text(smartRadioMessage, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodySmall)
+                            if (smartRadioMode == com.music.bitchord.data.model.SmartRadioMode.POPULAR) Text("Canciones destacadas de artistas relacionados", color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }

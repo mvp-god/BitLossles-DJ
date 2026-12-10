@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/locutor-fm
+      - feature/smart-radio
   workflow_dispatch:
 
 permissions:
