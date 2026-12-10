@@ -26,10 +26,12 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Set up Android command-line tools
+        uses: android-actions/setup-android@v3
       - name: Android SDK
         shell: bash
         run: |
-          set -o pipefail
+          set -euo pipefail
           sdkmanager --install "platforms;android-37" "cmake;3.22.1"
           chmod +x gradlew
       - name: Unit tests
