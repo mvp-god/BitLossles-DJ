@@ -5,6 +5,7 @@ on:
     branches:
       - feature/locutor-fm
       - feature/smart-radio
+      - feature/audio-studio
   workflow_dispatch:
 
 permissions:

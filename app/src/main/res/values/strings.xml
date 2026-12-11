@@ -1500,4 +1500,5 @@
     <string name="replay_year_unmute">Unmute the story</string>
     <string name="radio_dj_settings">Locutor FM</string>
     <string name="smart_radio_settings" translatable="false">Smart Radio</string>
+    <string name="audio_studio_settings" translatable="false">Audio Studio</string>
 </resources>

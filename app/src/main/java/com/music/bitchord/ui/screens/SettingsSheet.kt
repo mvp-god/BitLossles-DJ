@@ -460,6 +460,10 @@ fun SettingsScreen(
             .padding(contentPadding),
     ) {
         SettingsPageTitle(stringResource(section?.title ?: R.string.settings))
+        if (section == SettingsCategory.AUDIO_STUDIO) {
+            AudioStudioSettings()
+            return@Column
+        }
         if (section == SettingsCategory.SMART_RADIO) {
             SmartRadioAudioSettings()
             return@Column
@@ -3067,6 +3071,7 @@ enum class SettingsCategory(@param:StringRes val title: Int) {
     PLAYBACK(R.string.playback),
     RADIO_DJ(R.string.radio_dj_settings),
     SMART_RADIO(R.string.smart_radio_settings),
+    AUDIO_STUDIO(R.string.audio_studio_settings),
     CONTENT_PREFERENCES(R.string.content_preferences),
     APPEARANCE(R.string.appearance),
     PERFORMANCE(R.string.performance),
@@ -3083,6 +3088,7 @@ enum class SettingsCategory(@param:StringRes val title: Int) {
             PLAYBACK -> SfIcons.PlayCircle
             RADIO_DJ -> SfIcons.PlayCircle
             SMART_RADIO -> SfIcons.LibraryMusic
+            AUDIO_STUDIO -> SfIcons.PlayCircle
             CONTENT_PREFERENCES -> SfIcons.Video
             APPEARANCE -> SfIcons.Appearance
             PERFORMANCE -> SfIcons.Performance
