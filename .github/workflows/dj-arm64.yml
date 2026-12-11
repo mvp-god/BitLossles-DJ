@@ -12,6 +12,7 @@ on:
       - feature/soundalike-fusion-v5
       - feature/triple-intelligence-v6
       - feature/neural-radio-v7
+      - feature/neural-radio-v7-1
   workflow_dispatch:
 
 permissions:
