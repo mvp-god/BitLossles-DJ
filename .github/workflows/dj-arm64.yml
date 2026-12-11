@@ -6,6 +6,7 @@ on:
       - feature/locutor-fm
       - feature/smart-radio
       - feature/audio-studio
+      - feature/smart-radio-v2
   workflow_dispatch:
 
 permissions:

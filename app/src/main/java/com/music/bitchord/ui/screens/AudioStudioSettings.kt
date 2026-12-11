@@ -43,8 +43,8 @@ internal fun AudioStudioSettings() {
                     label = { Text(label) }, enabled = enabled)
             }
         }
-        StudioSlider("Realce", String.format(Locale.US, "+%.1f dB",config.gainDb), config.gainDb, 0f..12f, enabled && config.loudness, 23) { value -> update { it.copy(gainDb = (value*2).roundToInt()/2f) } }
-        StudioSlider("Compresión", "${config.compression}%", config.compression.toFloat(), 0f..100f, enabled && config.loudness, 0) { value -> update { it.copy(compression = value.roundToInt()) } }
+        StudioSlider("Realce", { String.format(Locale.US, "+%.1f dB",it) }, config.gainDb, 0f..12f, enabled && config.loudness, 23) { value -> update { it.copy(gainDb = (value*2).roundToInt()/2f) } }
+        StudioSlider("Compresión", { "${it.roundToInt()}%" }, config.compression.toFloat(), 0f..100f, enabled && config.loudness, 0) { value -> update { it.copy(compression = value.roundToInt()) } }
         StudioToggle("Normalización del audio", normalization, enabled, AppSettings::setLoudnessNormalization)
         TextButton(onClick = { update { it.copy(loudness = false, gainDb = 0f, compression = 0) } }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("Restablecer sonoridad") }
     }
@@ -66,10 +66,10 @@ internal fun AudioStudioSettings() {
                     label = { Text(label) }, enabled = enabled)
             }
         }
-        StudioSlider("Velocidad", String.format(Locale.US,"%.2f×",speed), speed.coerceIn(.5f,1.5f), .5f..1.5f, enabled, 19) { AppSettings.setPlaybackSpeed(it) }
+        StudioSlider("Velocidad", { String.format(Locale.US,"%.2f×",it) }, speed.coerceIn(.5f,1.5f), .5f..1.5f, enabled, 19) { AppSettings.setPlaybackSpeed(it) }
         StudioToggle("Preservar tono al cambiar velocidad", config.preservePitch, enabled) { value -> update { it.copy(preservePitch = value) } }
-        StudioSlider("Tono", "${if (config.semitones > 0) "+" else ""}${config.semitones} semitonos", config.semitones.toFloat(), -12f..12f, enabled,23) { value -> update { it.copy(semitones = value.roundToInt()) } }
-        StudioSlider("Reverberación de sala", "${config.reverb}%", config.reverb.toFloat(), 0f..100f, enabled, 0) { value -> update { it.copy(reverb = value.roundToInt()) } }
+        StudioSlider("Tono", { val n = it.roundToInt(); "${if (n > 0) "+" else ""}$n semitonos" }, config.semitones.toFloat(), -12f..12f, enabled,23) { value -> update { it.copy(semitones = value.roundToInt()) } }
+        StudioSlider("Reverberación de sala", { "${it.roundToInt()}%" }, config.reverb.toFloat(), 0f..100f, enabled, 0) { value -> update { it.copy(reverb = value.roundToInt()) } }
         TextButton(onClick = { update { it.copy(preservePitch = true, semitones = 0, reverb = 0) }; AppSettings.setPlaybackSpeed(1f) }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("Restablecer velocidad y tono") }
     }
 }
@@ -96,12 +96,16 @@ internal fun AudioStudioSettings() {
         Switch(checked=checked,onCheckedChange=change,enabled=enabled)
     }
 }
-@Composable private fun StudioSlider(title:String, display:String, value:Float, range:ClosedFloatingPointRange<Float>, enabled:Boolean, steps:Int, change:(Float)->Unit) {
+@Composable private fun StudioSlider(title:String, display:(Float)->String, value:Float, range:ClosedFloatingPointRange<Float>, enabled:Boolean, steps:Int, change:(Float)->Unit) {
+    // Preview in Compose; apply to the player only once after the gesture.
+    var preview by remember(value, enabled) { mutableStateOf(value.coerceIn(range.start, range.endInclusive)) }
     Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=6.dp)) {
         Row(Modifier.fillMaxWidth()) {
             Text(title,Modifier.weight(1f),color=MaterialTheme.colorScheme.onSurface)
-            Text(display,color=MaterialTheme.colorScheme.onSurface)
+            Text(display(preview),color=MaterialTheme.colorScheme.onSurface)
         }
-        Slider(value=value,onValueChange=change,valueRange=range,enabled=enabled,steps=steps)
+        Slider(value=preview,onValueChange={ preview = it }, onValueChangeFinished={
+            if (enabled && preview != value) change(preview)
+        },valueRange=range,enabled=enabled,steps=steps)
     }
 }

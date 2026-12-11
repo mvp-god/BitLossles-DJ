@@ -10,12 +10,13 @@ data class SmartRadioAudioPolicy(
     val allowVideos: Boolean = false,
     val allowLive: Boolean = false,
     val allowRemixes: Boolean = false,
+    val externalEngine: Boolean = true,
 ) {
     fun isVideo(song: Song): Boolean = song.isVideo || VIDEO.containsMatchIn(song.title)
     fun acceptsEdition(song: Song): Boolean =
         (allowLive || !LIVE.containsMatchIn(song.title)) &&
             (allowRemixes || !REMIX.containsMatchIn(song.title)) &&
-            (!preferStudio || !COVER.containsMatchIn(song.title))
+            !COVER.containsMatchIn(song.title)
 
     /** Candidates are already category-approved. Never search for unrelated songs.
      * The resolver may return the original on failure; strictly recheck its result.

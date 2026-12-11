@@ -14,6 +14,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** A station has an immutable seed. Cache and continuation belong to this one filter only. */
 internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode) {
+    private val external = ExternalRadioStation(seed,mode)
+    private var localDiscoveryKnown: List<Song>? = null
     private val candidates = LinkedHashMap<String, Song>()
     private val visited = HashSet<String>()
     private var continuation: String? = null
@@ -41,6 +43,16 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode) {
 
     suspend fun tracks(existing: List<Song>, limit: Int, audioPolicy: SmartRadioAudioPolicy): List<Song> {
         if (limit <= 0) return emptyList()
+        if (audioPolicy.externalEngine) {
+            val ratings = LikeState.overrides.value
+            val known = if (mode == SmartRadioMode.DISCOVER) {
+                localDiscoveryKnown ?: ListeningStats.summary(ReplayPeriod.ALL_TIME).songs.map { it.song }
+                    .also { localDiscoveryKnown = it }
+            } else emptyList()
+            return external.tracks(existing + used.values,limit,audioPolicy,known,
+                ratings.filterValues { it == LikeStatus.LIKE }.keys,
+                ratings.filterValues { it == LikeStatus.DISLIKE }.keys)
+        }
         val deadline = SystemClock.elapsedRealtime() + if (mode.isMood) 12_000L else 35_000L
         fun remaining() = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
         suspend fun <T> request(maxMs: Long = 4000L, block: suspend () -> T): T? {

@@ -18,13 +18,18 @@ internal fun SmartRadioAudioSettings() {
         policy = value
         SmartRadioAudioPreferences.save(context, value)
     }
+    SettingsGroup(header = "Motor de recomendaciones",
+        footer = "ListenBrainz y MusicBrainz reciben el título y artista de la canción inicial para buscar música. El historial permanece en el teléfono salvo las consultas habituales del motor original. Cambiar de motor y volver a elegir un filtro reconstruye solo la cola automática.") {
+        RadioAudioToggle("Motor híbrido externo (experimental)",
+            "ListenBrainz recomienda; MusicBrainz valida género y lanzamientos oficiales. Sin clave API. Si faltan metadatos, no rellena con otros estilos.",
+            policy.externalEngine) { update(policy.copy(externalEngine = it)) }
+        Text(if (policy.externalEngine) "Fuente: ListenBrainz + MusicBrainz · búsqueda de audio de BitChord" else "Fuente: motor anterior de BitChord / YouTube Music",
+            modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
     SettingsGroup(header = "Preferencias de audio",
-        footer = "Se aplican a las próximas recomendaciones personales de las seis categorías. Para renovar la cola actual, vuelve a elegir el filtro. No modifican la canción que está sonando ni las canciones añadidas manualmente.") {
-        RadioAudioToggle("Priorizar versiones de estudio",
-            "Prefiere las grabaciones del catálogo y busca el audio equivalente si recibe un video. Evita covers identificados.",
-            policy.preferStudio) { update(policy.copy(preferStudio = it)) }
-        RadioAudioToggle("Permitir videos musicales",
-            "Si está desactivado, omite los videos sin una versión de audio equivalente confirmada.",
+        footer = "La preferencia general de música sin video se configura en las preferencias de contenido de BitChord. Aquí solo quedan los filtros de recomendaciones. No cambia la canción actual ni la cola manual.") {
+        if (!policy.externalEngine) RadioAudioToggle("Permitir videos en recomendaciones",
+            "El motor original puede incluir videos; el nuevo motor requiere una pista de catálogo con álbum y artista identificados.",
             policy.allowVideos) { update(policy.copy(allowVideos = it)) }
         RadioAudioToggle("Permitir versiones en vivo",
             "Incluye grabaciones identificadas como conciertos o directos.",
@@ -34,7 +39,7 @@ internal fun SmartRadioAudioSettings() {
             policy.allowRemixes) { update(policy.copy(allowRemixes = it)) }
     }
     SettingsGroup(header = "Configuración recomendada") {
-        Text("La identificación depende de los metadatos disponibles. Una versión de estudio no garantiza audio sin pérdidas.",
+        Text("La identificación depende de los metadatos disponibles. Coincidir en canción, artista y álbum oficial reduce covers, pero no garantiza la identidad del audio ni que sea lossless.",
             modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         TextButton(onClick = { update(SmartRadioAudioPolicy()) }, modifier = Modifier.fillMaxWidth()) {
             Text("Restablecer preferencias", color = MaterialTheme.colorScheme.onSurface)

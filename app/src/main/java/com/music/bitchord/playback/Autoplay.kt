@@ -102,6 +102,18 @@ suspend fun loadAutoplayTracks(
     limit: Int = MAX_QUEUED_AUTOPLAY,
     audioPolicy: SmartRadioAudioPolicy? = null,
 ): Result<List<Song>> {
+    if (audioPolicy?.externalEngine == true) {
+        return try {
+            val station = SmartRadioStation(seedSong, com.music.bitchord.data.model.SmartRadioMode.ALL)
+            val rows = kotlinx.coroutines.withTimeoutOrNull(40_000L) { station.tracks(existing,limit,audioPolicy) }.orEmpty()
+            Result.success(rows.map {
+                it.copy(radioName = seedSong.radioName, playbackSource = seedSong.playbackSource,
+                    playbackSourceType = seedSong.playbackSourceType, playbackSourceId = seedSong.playbackSourceId)
+                    .asQueueEntry(QueueTier.AUTOPLAY)
+            })
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { Result.failure(e) }
+    }
     val seed = youtubeSeedFor(seedSong) ?: return Result.success(emptyList())
     // A music video plays on with music videos, as YouTube Music does — unless
     // they would only be converted again, when the station's songs are the answer.
