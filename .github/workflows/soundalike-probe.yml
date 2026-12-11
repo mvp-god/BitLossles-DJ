@@ -1,0 +1,81 @@
+name: Soundalike live probe
+on:
+  push:
+    branches: [feature/soundalike-probe]
+    paths: ['.github/workflows/soundalike-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Query documented Soundalike mobile API
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, time, urllib.request, urllib.parse, urllib.error, unicodedata
+          base = "https://soundalike.yassin.app/api/mobile/similar"
+          seeds = [
+              ("Chapa C", "Llorarás Por Mi", "ARG990900191"),
+              ("Cutting Crew", "(I Just) Died In Your Arms", "GBAAA8600046"),
+              ("Romeo Santos", "Hilito", "USSD11300466"),
+          ]
+          report = []
+          def key(s):
+              return "".join(c for c in unicodedata.normalize("NFKD", str(s or "")).casefold() if c.isalnum())
+          def request(artist,title,isrc,mode):
+              params = {"artist":artist,"title":title,"isrc":isrc,"k":20,"lang":"same","list":mode,"platform":"spotify"}
+              req = urllib.request.Request(base+"?"+urllib.parse.urlencode(params),headers={"Accept":"application/json","User-Agent":"BitChord-DJ-Soundalike-Probe/1.0"})
+              start = time.monotonic()
+              with urllib.request.urlopen(req,timeout=35) as response:
+                  raw = response.read(2000001)
+                  if len(raw)>2000000:
+                      raise ValueError("Response too large")
+                  return response.status, round((time.monotonic()-start)*1000), json.loads(raw)
+          stop = False
+          for artist,title,isrc in seeds:
+              for mode in ("main","listeners"):
+                  entry = {"seed":{"artist":artist,"title":title,"isrc":isrc},"requested_list":mode}
+                  try:
+                      status,ms,data = request(artist,title,isrc,mode)
+                      query = data.get("query") or {}
+                      engine = data.get("engine") or {}
+                      rows = data.get("results") or []
+                      if not isinstance(rows,list):
+                          raise ValueError("Unexpected results schema")
+                      tracks = [{k:t.get(k) for k in ("title","artist","match","isrc","deezer_id","spotify_id","spotify_exact")} for t in rows if isinstance(t,dict)]
+                      matched_isrc = key(query.get("isrc"))
+                      exact_isrc = matched_isrc == key(isrc) if matched_isrc else None
+                      identity = key(engine.get("matched_title") or query.get("title")) == key(title) and key(engine.get("matched_artist") or query.get("artist")) == key(artist)
+                      actual_list = engine.get("list")
+                      ids = [key(t["isrc"]) for t in tracks if t["isrc"]]
+                      entry.update({"http":status,"ms":ms,"ok":data.get("ok"),"query":{k:query.get(k) for k in ("title","artist","isrc","language","deezer_id")},"engine":{k:engine.get(k) for k in ("list","source","matched_title","matched_artist","lang","hidden")},"count":len(tracks),"exact_isrc":exact_isrc,"exact_name":identity,"requested_list_served":actual_list==mode,"missing_isrc":len(tracks)-len(ids),"duplicate_isrc":len(ids)-len(set(ids)),"tracks":tracks})
+                      entry["valid"] = bool(data.get("ok") and tracks and (exact_isrc is True or (exact_isrc is None and identity)) and actual_list==mode)
+                  except urllib.error.HTTPError as e:
+                      entry.update({"http":e.code,"retry_after":e.headers.get("Retry-After"),"error":e.read(512).decode("utf-8","replace"),"valid":False})
+                      if e.code in (429,503):
+                          stop = True
+                  except Exception as e:
+                      entry.update({"error":str(e),"valid":False})
+                  report.append(entry)
+                  if stop:
+                      break
+                  time.sleep(6)
+              if stop:
+                  break
+          with open("soundalike-report.json","w",encoding="utf-8") as f:
+              json.dump(report,f,ensure_ascii=False,indent=2)
+          for entry in report:
+              print("SOUNDALIKE_REPORT "+json.dumps(entry,ensure_ascii=False))
+          if len(report)!=6 or not all(r.get("valid") for r in report):
+              raise SystemExit(1)
+          PY
+      - name: Upload diagnostic report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soundalike-live-report
+          path: soundalike-report.json
+          if-no-files-found: warn
