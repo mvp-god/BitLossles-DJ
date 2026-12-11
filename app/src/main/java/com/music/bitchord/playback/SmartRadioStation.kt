@@ -45,17 +45,17 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
         private set
     var nativeSeedId: String? = filterSeedId
         private set
-    val categoryLabel: String get() = nativeFilter?.label ?: if(mode == SmartRadioMode.ALL) "Todo" else mode.label
-    private val external = LastFmRadioStation(seed,mode)
-    private var localDiscoveryKnown: List<Song>? = null
+    val categoryLabel: String get() = SoundalikeCategories.labels[categoryId] ?: nativeFilter?.label ?: if(mode == SmartRadioMode.ALL) "Todo" else mode.label
+    private val soundalike = SoundalikeRadioStation(seed)
+    var soundalikeActive = false
+        private set
     private val candidates = LinkedHashMap<String, Song>()
     private val visited = HashSet<String>()
     private var continuation: String? = null
     private var initialized = false
     private var video = false
     private var relatedFallback = false
-    private var lastFmActive = false
-    fun sourceLabel() = if (lastFmActive) "Last.fm + YouTube Music" else if (relatedFallback) "YouTube Music · radio relacionada" else "YouTube Music"
+    fun sourceLabel() = if (soundalikeActive) "Soundalike" else if (relatedFallback) "YouTube Music · radio relacionada" else "YouTube Music"
     private val used = LinkedHashMap<String, Song>()
     private val rejectedNative = HashSet<String>()
 
@@ -72,18 +72,15 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
 
     suspend fun tracks(existing: List<Song>, limit: Int, audioPolicy: SmartRadioAudioPolicy): List<Song> {
         if (limit <= 0) return emptyList()
-        val lastFmKey = com.music.bitchord.data.settings.AppSettings.lastfmApiKey.value.trim()
-        lastFmActive = nativeFilter == null && audioPolicy.externalEngine && lastFmKey.isNotBlank()
-        if (lastFmActive) {
+        soundalikeActive = nativeFilter == null && audioPolicy.externalEngine
+        if (soundalikeActive) {
             val ratings = LikeState.overrides.value
-            val known = if (mode == SmartRadioMode.DISCOVER) {
-                localDiscoveryKnown ?: ListeningStats.summary(ReplayPeriod.ALL_TIME).songs.map { it.song }
-                    .also { localDiscoveryKnown = it }
-            } else emptyList()
-            return external.tracks(lastFmKey,existing + used.values,limit,audioPolicy,known,
-                ratings.filterValues { it == LikeStatus.LIKE }.keys,
-                ratings.filterValues { it == LikeStatus.DISLIKE }.keys)
+            val discovery = categoryId == "sa-discover" || mode == SmartRadioMode.DISCOVER
+            val known = if (discovery) ListeningStats.summary(ReplayPeriod.ALL_TIME).songs.map { it.song } else emptyList()
+            return soundalike.tracks(categoryId, mode, existing + used.values + known,
+                ratings.filterValues { it == LikeStatus.DISLIKE }.keys, limit, audioPolicy)
         }
+        if (SoundalikeCategories.isLocal(categoryId)) throw NativeRadioException("Cambia a Todo para usar la radio nativa.")
         val deadline = SystemClock.elapsedRealtime() + 30_000L
         fun remaining() = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
         suspend fun <T> request(maxMs: Long = 4000L, block: suspend () -> T): T? {

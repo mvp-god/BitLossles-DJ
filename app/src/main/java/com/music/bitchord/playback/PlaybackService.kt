@@ -3896,8 +3896,10 @@ class PlaybackService : MediaLibraryService() {
         val currentSeed = seedItem.toSong()
         val prior = smartStation
         val sameAnchor = prior != null && !NativeRadioRules.newAnchor(prior.seed, currentSeed)
-        val endpoint = if (categoryId == "all") null else SmartRadioSession.endpoint(categoryId)
-        if (categoryId != "all" && (!sameAnchor || endpoint == null || prior?.nativeSeedId == null)) {
+        val localSoundalike = SoundalikeCategories.isLocal(categoryId)
+        val endpoint = if (categoryId == "all" || localSoundalike) null else SmartRadioSession.endpoint(categoryId)
+        if ((localSoundalike && !policy.externalEngine) ||
+            (categoryId != "all" && !localSoundalike && (policy.externalEngine || !sameAnchor || endpoint == null || prior?.nativeSeedId == null))) {
             SmartRadioSession.message.value = "El filtro pertenece a otra estación. Vuelve a seleccionar una categoría."
             return false
         }
@@ -4053,7 +4055,7 @@ class PlaybackService : MediaLibraryService() {
         val needed = autoTarget(party) - queuedAutoplay
         // A prefilled radio can already have 20 tracks. Still load its native chips.
         val needsCategories = !party.inParty && smartStation?.nativeSeedId == null &&
-            (smartAppliedAudioPolicy?.externalEngine != true || AppSettings.lastfmApiKey.value.isBlank())
+            (smartStation?.soundalikeActive != true)
         if (needed <= 0 && !needsCategories) return
         if (autoplaySeed == current.videoId) return
         autoplaySeed = current.videoId

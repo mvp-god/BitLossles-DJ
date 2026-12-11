@@ -19,12 +19,18 @@ internal object SmartRadioSession {
         selectedCategory.value = "all"
     }
     fun publish(station: SmartRadioStation) {
+        if (station.soundalikeActive) {
+            endpoints = emptyMap()
+            categories.value = SoundalikeCategories.labels.toList()
+            selectedCategory.value = station.categoryId.takeIf { it in SoundalikeCategories.labels } ?: "all"
+            return
+        }
         if(station.categoryId != "all") {
             selectedCategory.value = station.categoryId
             return
         }
         val filters = station.nativeFilters.distinct()
-        if(filters == endpoints.values.toList()) {
+        if(filters == endpoints.values.toList() && categories.value.none { SoundalikeCategories.isLocal(it.first) }) {
             selectedCategory.value = "all"
             return
         }
