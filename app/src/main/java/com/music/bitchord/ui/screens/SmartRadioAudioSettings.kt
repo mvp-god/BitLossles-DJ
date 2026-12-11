@@ -23,7 +23,7 @@ internal fun SmartRadioAudioSettings() {
     val syncMessage by memory.message.collectAsState()
     SettingsGroup(header = "Motor de recomendaciones",
         footer = "Motor unificado experimental. Al activarlo, se envían título y artista a Soundalike y MusicBrainz para recomendaciones y metadatos, sin credenciales ni valoraciones. Desactivado conserva la radio nativa. Selecciona Todo para aplicar.") {
-        RadioAudioToggle("Adaptive Intelligence 7.0 (experimental)",
+        RadioAudioToggle("Adaptive Intelligence 7.1 (experimental)",
             "YouTube Music + Soundalike + filtro BitChord. Una sola cola coordinada.",
             policy.externalEngine) { update(policy.copy(externalEngine = it)) }
         Text(if (policy.externalEngine) "Fuentes: YouTube Music + Soundalike · BitChord Intelligence" else "Radio nativa · servicio externo no autorizado",
@@ -40,10 +40,11 @@ internal fun SmartRadioAudioSettings() {
         com.music.bitchord.playback.NeuralRadioMemory.count(preferences.profile)
     }
     SettingsGroup(header = "Inteligencia adaptativa local",
-        footer = "Modelo neuronal pequeño entrenado en este dispositivo con escuchas cualificadas y valoraciones. No es SASRec preentrenado; no accede al historial de Google ni sincroniza los pesos con Drive. Desactivar detiene el aprendizaje y el ranking neuronal.") {
+        footer = "Modelo neuronal calibrado con evidencia local reversible. La 7.1 empieza un registro nuevo; las valoraciones de la memoria musical se conservan. No es SASRec preentrenado; no accede al historial de Google ni sincroniza los pesos con Drive. Desactivar detiene el aprendizaje y el ranking neuronal.") {
         RadioAudioToggle("Aprendizaje musical local","Opcional, separado por invitado o perfil conectado.",
             policy.adaptiveLearning) { update(policy.copy(adaptiveLearning=it)) }
         Text("Observaciones de aprendizaje: $neuralCount",modifier=Modifier.padding(16.dp))
+        Text("Confianza del modelo: "+(neuralCount*100/30).coerceAtMost(100)+"% (indicador de evidencia, no precisión)",modifier=Modifier.padding(horizontal=16.dp))
         TextButton(onClick={ com.music.bitchord.playback.NeuralRadioMemory.reset(preferences.profile) }) {
             Text("Borrar aprendizaje neuronal de este perfil")
         }
