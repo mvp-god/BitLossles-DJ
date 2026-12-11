@@ -2417,6 +2417,7 @@ class PlaybackService : MediaLibraryService() {
                 existing = listOf(radioSeed),
                 seedSong = radioSeed,
                 limit = INITIAL_STATION_TRACKS,
+                audioPolicy = if (ListenTogether.state.value.inParty) null else SmartRadioAudioPreferences.read(this@PlaybackService),
             ).getOrElse {
                 TrackLog.w(
                     "BitChord",
@@ -3850,11 +3851,13 @@ class PlaybackService : MediaLibraryService() {
 
     private var smartStation: SmartRadioStation? = null
     private var smartPendingTarget = SmartRadioRanker.TARGET
+    private var smartAppliedAudioPolicy: SmartRadioAudioPolicy? = null
     private fun autoTarget(party: ListenTogether.State): Int =
         if (!party.inParty) smartPendingTarget else MAX_QUEUED_AUTOPLAY
 
-    private suspend fun smartRadioTracks(existing: List<Song>, station: SmartRadioStation, limit: Int): List<Song> =
-        station.tracks(existing, limit).map {
+    private suspend fun smartRadioTracks(existing: List<Song>, station: SmartRadioStation, limit: Int,
+                                 policy: SmartRadioAudioPolicy = SmartRadioAudioPreferences.read(this)): List<Song> =
+        station.tracks(existing, limit, policy).map {
             val seed = station.seed
             it.copy(radioName = seed.radioName, playbackSource = seed.playbackSource,
                 playbackSourceType = seed.playbackSourceType, playbackSourceId = seed.playbackSourceId)
@@ -3871,8 +3874,9 @@ class PlaybackService : MediaLibraryService() {
             SmartRadioSession.message.value = "No disponible durante esta transición o modo de reproducción."
             return false
         }
-        val more = smartStation?.mode == mode
-        val station = if (more) smartStation!! else SmartRadioStation(seedItem.toSong(), mode)
+        val policy = SmartRadioAudioPreferences.read(this)
+        val more = smartStation?.mode == mode && smartAppliedAudioPolicy == policy
+        val station = if (more) smartStation!! else SmartRadioStation(smartStation?.seed ?: seedItem.toSong(), mode)
         val ahead = (initial.currentMediaItemIndex + 1 until initial.mediaItemCount).count { initial.getMediaItemAt(it).fromAutoplay }
         val target = SmartRadioRanker.target(ahead, more)
         if (more && ahead >= target) {
@@ -3891,7 +3895,7 @@ class PlaybackService : MediaLibraryService() {
                 more || it <= initial.currentMediaItemIndex || !initial.getMediaItemAt(it).fromAutoplay
             }.map { initial.getMediaItemAt(it).toSong() }
             val result = withTimeoutOrNull(45_000L) {
-                smartRadioTracks(protected, station, if (more) target - ahead else target)
+                smartRadioTracks(protected, station, if (more) target - ahead else target, policy)
             }.orEmpty()
             val current = player
             if (current !== initial || current.currentMediaItem?.mediaId != seedItem.mediaId ||
@@ -3916,6 +3920,7 @@ class PlaybackService : MediaLibraryService() {
             current.addMediaItems(fresh.map { it.toMediaItem() })
             for (index in oldIndices.asReversed()) current.removeMediaItem(index)
             smartStation = station
+            smartAppliedAudioPolicy = policy
             smartPendingTarget = target
             station.markQueued(fresh)
             SmartRadioSession.mode.value = mode
@@ -4046,7 +4051,8 @@ class PlaybackService : MediaLibraryService() {
                 }
                 val station = smartStation.takeIf { !activeParty.inParty }
                 val result = if (station == null) {
-                    loadAutoplayTracks(existing, seedSong, remaining)
+                    loadAutoplayTracks(existing, seedSong, remaining,
+                        audioPolicy = if (activeParty.inParty) null else SmartRadioAudioPreferences.read(this@PlaybackService))
                 } else {
                     try { Result.success(withTimeoutOrNull(45_000L) { smartRadioTracks(existing, station, remaining) }.orEmpty()) }
                     catch (e: kotlinx.coroutines.CancellationException) { throw e }

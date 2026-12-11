@@ -37,7 +37,7 @@ object QueueBuilder {
      * The subset of [candidates] worth appending after [existing]: nothing
      * already queued, nothing repeated, at most [limit] tracks.
      */
-    fun extend(existing: List<Song>, candidates: List<Song>, limit: Int, preferVideos: Boolean = false): List<Song> {
+    fun extend(existing: List<Song>, candidates: List<Song>, limit: Int, preferVideos: Boolean = false, keepMixed: Boolean = false): List<Song> {
         val taken = existing.toMutableList()
         val perArtist = mutableMapOf<String, Int>()
         val seedArtists = existing.lastOrNull()?.artist?.let(::artistSet).orEmpty()
@@ -53,6 +53,7 @@ object QueueBuilder {
         val songsOnly = candidates.filterNot { it.isVideo }
         val videosOnly = candidates.filter { it.isVideo }
         val ordered = when {
+            keepMixed -> candidates
             preferVideos && videosOnly.size >= MIN_VIDEO_STATION -> videosOnly
             preferVideos -> candidates
             else -> songsOnly.ifEmpty { candidates }

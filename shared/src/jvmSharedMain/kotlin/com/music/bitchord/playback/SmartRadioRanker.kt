@@ -52,9 +52,10 @@ object SmartRadioRanker {
     fun select(mode: SmartRadioMode, seed: Song, existing: List<Song>, related: List<Song>,
                known: List<Song>, likedIds: Set<String>, dislikedIds: Set<String>,
                popular: List<Song>, limit: Int, preferVideos: Boolean = false,
-               moodEvidence: List<Song> = emptyList(), serverFiltered: Boolean = false): List<Song> {
+               moodEvidence: List<Song> = emptyList(), serverFiltered: Boolean = false,
+               audioPolicy: SmartRadioAudioPolicy? = null): List<Song> {
         val protected = RecordingIndex(existing + seed)
-        val allowed = related.filterNot { it.videoId in dislikedIds || protected.contains(it) }
+        val allowed = related.filterNot { it.videoId in dislikedIds || protected.contains(it) || audioPolicy?.acceptsEdition(it) == false }
         val chosen = when {
             serverFiltered -> allowed
             mode == SmartRadioMode.POPULAR -> {
@@ -75,6 +76,7 @@ object SmartRadioRanker {
             }
             else -> allowed
         }
-        return QueueBuilder.extend(listOf(seed), chosen, limit.coerceAtLeast(0), preferVideos)
+        val ordered = if (audioPolicy?.preferStudio == true) chosen.sortedBy { audioPolicy.isVideo(it) } else chosen
+        return QueueBuilder.extend(listOf(seed), ordered, limit.coerceAtLeast(0), preferVideos, keepMixed = audioPolicy != null)
     }
 }

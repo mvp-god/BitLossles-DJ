@@ -40,7 +40,7 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode) {
         while (candidates.size > 1000) candidates.remove(candidates.keys.first())
     }
 
-    suspend fun tracks(existing: List<Song>, limit: Int): List<Song> {
+    suspend fun tracks(existing: List<Song>, limit: Int, audioPolicy: SmartRadioAudioPolicy): List<Song> {
         if (limit <= 0) return emptyList()
         val deadline = SystemClock.elapsedRealtime() + if (mode.isMood) 12_000L else 35_000L
         fun remaining() = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
@@ -50,7 +50,7 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode) {
         }
         if (!initialized) {
             val id = request { youtubeSeedFor(seed) } ?: return emptyList()
-            video = seed.isVideo && id == seed.videoId && !MusicOnlyPlayback.isActive()
+            video = seed.isVideo && id == seed.videoId && !MusicOnlyPlayback.isActive() && !audioPolicy.preferStudio && audioPolicy.allowVideos
             val page = request(6000L) { YtMusicRepository.radioPage(id, video).getOrThrow() } ?: return emptyList()
             val chip = page.filters.firstOrNull { SmartRadioRanker.matches(mode, it.label) }
             val chosen = if (chip != null && mode != SmartRadioMode.ALL) {
@@ -131,16 +131,19 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode) {
             val disliked = ratings.filterValues { it == LikeStatus.DISLIKE }.keys
             return withContext(Dispatchers.Default) {
                 SmartRadioRanker.select(mode, seed, protectedSnapshot, candidateSnapshot, knownSnapshot,
-                    liked, disliked, evidenceSnapshot, limit, preferVideo,
-                    moodEvidence = evidenceSnapshot, serverFiltered = serverFiltered)
+                    liked, disliked, evidenceSnapshot, limit + 8, preferVideo,
+                    moodEvidence = evidenceSnapshot, serverFiltered = serverFiltered, audioPolicy = audioPolicy)
             }
+        }
+        suspend fun finish(ranked: List<Song>): List<Song> = audioPolicy.prepare(existing + used.values + seed, ranked, limit) { song ->
+            YtMusicRepository.cachedAudioVersion(song.videoId) ?: request(1800L) { YtMusicRepository.resolveAudio(song) }
         }
         var result = pick()
         repeat(if (mode.isMood) 2 else 4) {
-            if (result.size >= limit || remaining() <= 0L) return result
+            if (result.size >= limit || remaining() <= 0L) return finish(result)
             addEvidence()
             result = pick()
-            if (result.size >= limit) return result
+            if (result.size >= limit) return finish(result)
             val token = continuation
             if (token != null && token !in visited) {
                 val page = request(6000L) { YtMusicRepository.radioMore(token, video).getOrNull() }
@@ -148,10 +151,10 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode) {
                     visited.add(token)
                     add(page.songs)
                     continuation = page.continuation?.takeIf { it !in visited }
-                } else return result
-            } else if (filtered || (!mode.isMood && mode != SmartRadioMode.POPULAR)) return result
+                } else return finish(result)
+            } else if (filtered || (!mode.isMood && mode != SmartRadioMode.POPULAR)) return finish(result)
             result = pick()
         }
-        return result
+        return finish(result)
     }
 }

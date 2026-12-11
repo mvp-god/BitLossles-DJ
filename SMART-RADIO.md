@@ -4,3 +4,6 @@ Seven filters; Known removed. Fixed original seed and server-provided continuati
 
 ## Stability patch
 Indexed recording matching, background ranking, short mood request budget and visited pagination tokens. No off-category fallback. Device crash cause not confirmed without logcat.
+
+## Studio Audio Priority
+Independent persisted settings for studio preference, music videos, live editions and remixes. Applied to personal radio initial batches and subsequent recommendations across modes. Exact recording match required for video conversion; bounded requests; metadata classification is best-effort. No changes to the current track or manual queue; reselect filter to rebuild upcoming automatic suggestions. Party retains upstream behavior.

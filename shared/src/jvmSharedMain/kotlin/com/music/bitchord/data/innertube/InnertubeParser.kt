@@ -1397,7 +1397,12 @@ object InnertubeParser {
             albumName = credits.albumName,
             // A catalogue track is credited "Artist • Album • Year"; the
             // matching music video is "Artist • 417M views • 2.4M likes".
-            isVideo = byline.any { it.contains("views", ignoreCase = true) },
+            isVideo = when (renderer.musicVideoType()) {
+                MUSIC_VIDEO_TYPE_ATV -> false
+                "MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_UGC" -> true
+                else -> byline.any { it.contains("views", ignoreCase = true) } ||
+                    title.contains("(Official Video)", ignoreCase = true) || title.contains("(Official Music Video)", ignoreCase = true)
+            },
             isExplicit = renderer.hasExplicitBadge(),
         )
     }
