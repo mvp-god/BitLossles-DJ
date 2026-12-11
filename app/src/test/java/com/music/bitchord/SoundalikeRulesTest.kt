@@ -49,6 +49,13 @@ class SoundalikeRulesTest {
         assertTrue(SoundalikeRules.expansionAllowed(unknown,artists,setOf("makano","tony dize")))
         assertFalse(SoundalikeRules.expansionAllowed(unknown,artists,setOf("makano","unrelated")))
     }
+    @Test fun seedCollaborationCreditsCanBeNormalizedWithoutAcceptingUnrelatedArtist() {
+        assertEquals("MIA",SoundalikeRules.titleForQuery("MIA (con Drake)"))
+        assertTrue(SoundalikeRules.sameSeed("MIA (con Drake)","Bad Bunny","MIA","Bad Bunny, Drake"))
+        assertTrue(SoundalikeRules.sameSeed("MIA (con Drake)","Bad Bunny","MIA","Bad Bunny"))
+        assertFalse(SoundalikeRules.sameSeed("MIA (con Drake)","Bad Bunny","MIA","Different Artist"))
+        assertFalse(SoundalikeRules.sameSeed("MIA (con Drake)","Bad Bunny","MIA","Bad Bunny, Other Artist"))
+    }
     @Test fun requiresCatalogIdentityAndNeverVideo() {
         val t=SoundalikeTrack("Déjame Entrar","Makano")
         val s=Song("a","Dejame Entrar","Makano",null,artistId="artist",albumId="album")

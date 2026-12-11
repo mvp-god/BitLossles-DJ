@@ -21,6 +21,14 @@ class HybridIntelligenceTest {
         assertTrue(HybridRadioIntelligence.admits(u,false,true,false))
         assertFalse(HybridRadioIntelligence.admits(u,true,true,true))
     }
+    @Test fun rootedNativeEvidenceRecoversMissingMetadataButNeverOverridesConflict() {
+        val unknown=RadioQualityRules.Verdict.UNKNOWN
+        val conflict=RadioQualityRules.Verdict.MISMATCH
+        assertTrue(HybridRadioIntelligence.admits(unknown,false,false,false,rootedNative=true))
+        assertTrue(HybridRadioIntelligence.admits(unknown,false,false,false,sharedArtist=true))
+        assertFalse(HybridRadioIntelligence.admits(unknown,true,false,false,rootedNative=true))
+        assertFalse(HybridRadioIntelligence.admits(conflict,false,true,true,rootedNative=true,sharedArtist=true))
+    }
     @Test fun neutralTombstoneWinsOverStaleDislike() {
         val old=RadioPreferenceMemory.Entry("k","v",LikeStatus.DISLIKE,1,"a")
         val newer=old.copy(status=LikeStatus.INDIFFERENT,time=2,origin="b")

@@ -94,10 +94,13 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
         suspend fun safe(block:suspend ()->List<Song>):List<Song> = try { block() }
             catch(e:CancellationException) { throw e } catch(_:Exception) { emptyList() }
         val (native,similar) = supervisorScope {
-            val n=async { safe { withTimeoutOrNull(19000L) { nativeTracks(protected, maxOf(20,limit),audioPolicy) }.orEmpty() } }
-            val a=async { safe { withTimeoutOrNull(26000L) { soundalike.tracks(
+            // Deadlines live INSIDE the generators so an incomplete batch can
+            // still return its accepted rows rather than being cancelled wholesale.
+            val n=async { safe { nativeTracks(protected, if(quickStart) 18 else maxOf(32,limit),audioPolicy,
+                if(quickStart) 9000L else 16000L) } }
+            val a=async { safe { soundalike.tracks(
                 if(nativeFilter!=null) "all" else categoryId, if(nativeFilter!=null) SmartRadioMode.ALL else mode,
-                protected,disliked,maxOf(20,limit),audioPolicy,quickStart,current) }.orEmpty() } }
+                protected,disliked,if(quickStart) 10 else maxOf(20,limit),audioPolicy,quickStart,current) } }
             n.await() to a.await()
         }
         hybridLabel = when {
@@ -106,12 +109,24 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
             similar.isNotEmpty() -> "BitChord · Soundalike (respaldo)"
             else -> "BitChord · sin coincidencias"
         }
-        return HybridRadioIntelligence.select(seed, native, similar, protected, disliked, categoryId,
-            audioPolicy,limit,nativeFilter!=null)
+        val selected=HybridRadioIntelligence.select(seed, native, similar, protected, disliked, categoryId,
+            audioPolicy,limit,nativeFilter!=null,quickStart,appliedNativeCategory)
+        android.util.Log.i("SmartRadio","category=$categoryId native=${native.size} soundalike=${similar.size} accepted=${selected.size} strict=${audioPolicy.strictGenre}")
+        return selected
     }
 
-    private suspend fun nativeTracks(existing: List<Song>,limit:Int,audioPolicy:SmartRadioAudioPolicy):List<Song> {
-        val deadline = SystemClock.elapsedRealtime() + 30_000L
+    private var appliedNativeCategory=false
+    private fun categoryMatches(label:String):Boolean {
+        val key=SmartRadioRanker.normalize(label)
+        return when(categoryId) {
+            "sa-known" -> key in setOf("familiar","known","conocidas","canciones conocidas","familiar music","familiar songs","popular","populares")
+            "sa-similar" -> key in setOf("similar","similares","related","relacionadas","canciones similares")
+            "sa-discover" -> key in setOf("discover","discovery","por descubrir","descubrir","discover new music","unfamiliar","new music")
+            else -> false
+        }
+    }
+    private suspend fun nativeTracks(existing: List<Song>,limit:Int,audioPolicy:SmartRadioAudioPolicy,budgetMs:Long=30000L):List<Song> {
+        val deadline = SystemClock.elapsedRealtime() + budgetMs
         fun remaining() = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
         suspend fun <T> request(maxMs: Long = 4000L, block: suspend () -> T): T? {
             val budget = minOf(maxMs, remaining())
@@ -124,16 +139,18 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
             val preferAudio = audioPolicy.preferStudio || !audioPolicy.allowVideos
             val initial = if (nativeFilter != null) {
                 request(9000L) { YtMusicRepository.radioFilteredPage(id, nativeFilter, video, preferAudio).getOrThrow() }
+                    ?.also { appliedNativeCategory=true }
                     ?: throw NativeRadioException("YouTube Music tardó demasiado en aplicar el filtro.")
             } else {
                 val page = request(10000L) { YtMusicRepository.classicRadioPage(id, video, preferAudio).getOrThrow() }
                     ?: throw NativeRadioException("YouTube Music tardó demasiado en iniciar la radio.")
                 nativeFilters = page.filters
-                val chip = page.filters.firstOrNull { SmartRadioRanker.matches(mode, it.label) }
+                val chip = page.filters.firstOrNull { categoryMatches(it.label) || SmartRadioRanker.matches(mode, it.label) }
                 when {
-                    mode == SmartRadioMode.ALL -> page
                     chip != null -> request(6000L) { YtMusicRepository.radioFilteredPage(id, chip, video, preferAudio).getOrThrow() }
-                        ?: throw NativeRadioException("YouTube Music tardó demasiado en aplicar el filtro.")
+                        ?.also { appliedNativeCategory=true }
+                        ?: if(mode == SmartRadioMode.ALL) page else throw NativeRadioException("YouTube Music tardó demasiado en aplicar el filtro.")
+                    mode == SmartRadioMode.ALL -> page
                     mode == SmartRadioMode.SIMILAR -> { relatedFallback = true; page }
                     else -> throw NativeRadioException("YouTube Music no ofrece el filtro ${mode.label} para esta canción.")
                 }
@@ -182,9 +199,12 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
             if (selected.size >= limit || remaining() <= 0) break
             val token = continuation ?: break
             if (token in visited || pages++ >= 5) break
-            val page = request(6000L) {
-                YtMusicRepository.radioMore(token, video, audioPolicy.preferStudio || !audioPolicy.allowVideos).getOrNull()
-            } ?: break
+            val page = try {
+                request(6000L) {
+                    YtMusicRepository.radioMore(token, video, audioPolicy.preferStudio || !audioPolicy.allowVideos).getOrNull()
+                }
+            } catch(e:CancellationException) { throw e } catch(_:Exception) { null }
+                ?: break
             visited.add(token)
             add(page.songs)
             continuation = page.continuation?.takeIf { it !in visited }

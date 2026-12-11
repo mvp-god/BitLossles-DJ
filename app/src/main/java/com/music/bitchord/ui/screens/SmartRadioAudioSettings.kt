@@ -23,7 +23,7 @@ internal fun SmartRadioAudioSettings() {
     val syncMessage by memory.message.collectAsState()
     SettingsGroup(header = "Motor de recomendaciones",
         footer = "Motor unificado experimental. Al activarlo, se envían título y artista a Soundalike y MusicBrainz para recomendaciones y metadatos, sin credenciales ni valoraciones. Desactivado conserva la radio nativa. Selecciona Todo para aplicar.") {
-        RadioAudioToggle("Triple Intelligence 6.0",
+        RadioAudioToggle("Triple Intelligence 6.1",
             "YouTube Music + Soundalike + filtro BitChord. Una sola cola coordinada.",
             policy.externalEngine) { update(policy.copy(externalEngine = it)) }
         Text(if (policy.externalEngine) "Fuentes: YouTube Music + Soundalike · BitChord Intelligence" else "Radio nativa · servicio externo no autorizado",
@@ -32,7 +32,7 @@ internal fun SmartRadioAudioSettings() {
     SettingsGroup(header = "Coherencia musical") {
         RadioAudioToggle("Género estricto","Solo admite género compatible identificado por metadatos. Puede reducir mucho la cola.",
             policy.strictGenre) { update(policy.copy(strictGenre=it)) }
-        Text("Sin modo estricto, las canciones sin género identificado requieren consenso entre motores o coincidencia de artista. La popularidad numérica no está verificada.",
+        Text("Sin modo estricto, también se admiten recomendaciones de alta posición de la radio nativa anclada a la canción. Los géneros incompatibles identificados se excluyen. La popularidad numérica no está verificada.",
             modifier=Modifier.padding(16.dp),color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
     SettingsGroup(header = "Memoria musical") {

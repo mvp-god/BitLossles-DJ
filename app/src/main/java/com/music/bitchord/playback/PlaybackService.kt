@@ -3942,7 +3942,7 @@ class PlaybackService : MediaLibraryService() {
         }
         val generation = ++smartRadioGeneration
         SmartRadioSession.busy.value = true
-        SmartRadioSession.message.value = "Buscando recomendaciones…"
+        SmartRadioSession.message.value = "Buscando recomendaciones de la categoría…"
         autoplayLoadJob?.cancel()
         autoplayLoadJob = null
         autoplaySeed = null
@@ -3952,7 +3952,13 @@ class PlaybackService : MediaLibraryService() {
                 more || it <= initial.currentMediaItemIndex || !initial.getMediaItemAt(it).fromAutoplay
             }.map { initial.getMediaItemAt(it).toSong() }
             val result = withTimeoutOrNull(45_000L) {
-                smartRadioTracks(protected, station, if (more) target - ahead else target, policy, current = currentSeed)
+                val requested=if(more) target-ahead else target
+                val first=smartRadioTracks(protected, station, requested, policy, current = currentSeed)
+                // A failed first source batch can be retried without deleting
+                // the current queue. The first nonempty batch is committed promptly.
+                if(first.isEmpty() && policy.externalEngine)
+                    smartRadioTracks(protected,station,requested,policy,quickStart=true,current=currentSeed)
+                else first
             }.orEmpty()
             val current = player
             if (generation != smartRadioGeneration) return false
@@ -3969,7 +3975,9 @@ class PlaybackService : MediaLibraryService() {
             }.map { current.getMediaItemAt(it).toSong() }
             val fresh = result.filterNot { song -> com.music.bitchord.data.RadioPreferenceMemory.blocked(song) || protectedNow.any { QueueBuilder.isSameRecording(it, song) } }
             if (fresh.isEmpty()) {
-                SmartRadioSession.message.value = "No hay suficientes coincidencias; se conservó la cola."
+                SmartRadioSession.message.value = "Sin resultados nuevos para esta categoría; se mantiene la anterior."
+                prior?.let { SmartRadioSession.publish(it) }
+                autoplaySeed = seed.videoId
                 return false
             }
             val oldIndices = if (more) emptyList() else (current.currentMediaItemIndex + 1 until current.mediaItemCount)
@@ -4092,7 +4100,7 @@ class PlaybackService : MediaLibraryService() {
         if (soundalikeEnabled && queuedAutoplay == 0) SmartRadioSession.message.value = "Buscando recomendaciones inteligentes…"
         autoplayLoadJob = scope.launch {
             var quickStart = soundalikeEnabled && queuedAutoplay == 0 && needed > 0 && smartStation?.categoryId == "all"
-            var remaining = if (quickStart) minOf(6, needed) else needed.coerceAtLeast(1)
+            var remaining = if (quickStart) minOf(12, needed) else needed.coerceAtLeast(1)
             var soundalikeEmptyRetries = 2
             var soundalikeWaves = 0
             var emptyRefreshesRemaining = MAX_AUTOPLAY_EMPTY_REFRESHES
@@ -4207,7 +4215,7 @@ class PlaybackService : MediaLibraryService() {
                                 .count { latestPlayer.getMediaItemAt(it).fromAutoplay }
                         // Publish each batch immediately. Refill independently
                         // of user scroll and repeat on later playback transitions.
-                        if (remaining > 0 && ++soundalikeWaves < 4) continue
+                        if (remaining > 0 && ++soundalikeWaves < 5) continue
                     }
                     return@launch
                 }
@@ -4238,7 +4246,7 @@ class PlaybackService : MediaLibraryService() {
                     SmartRadioSession.message.value = when(error) {
                         is NativeRadioException -> error.userMessage
                         is LastFmRadioException -> error.userMessage
-                        else -> if(soundalikeEnabled) "Radio continua · se buscarán más coincidencias al avanzar." else
+                        else -> if(soundalikeEnabled) "Radio continua · sin nuevas coincidencias en este lote; reintento al avanzar." else
                             "Sin más coincidencias por ahora en ${station.categoryLabel}. Puedes volver a cargar."
                     }
                     return@launch

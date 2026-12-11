@@ -6,17 +6,20 @@ import com.music.bitchord.data.model.Song
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal object HybridRadioIntelligence {
-    // Unknown genre is never presented as verified. In balanced mode it
-    // requires corroboration or the same artist; strict mode requires metadata.
-    fun admits(verdict:RadioQualityRules.Verdict, strict:Boolean, consensus:Boolean, sameArtist:Boolean):Boolean =
+    // Native radio is rooted at the station's seed, not a global search.
+    // High-ranked native candidates are provisional affinity evidence, never
+    // genre verification. Known conflicts and strict unknowns remain excluded.
+    fun admits(verdict:RadioQualityRules.Verdict, strict:Boolean, consensus:Boolean, sameArtist:Boolean,
+        rootedNative:Boolean=false, sharedArtist:Boolean=false):Boolean =
         when(verdict) {
             RadioQualityRules.Verdict.MISMATCH -> false
             RadioQualityRules.Verdict.MATCH -> true
-            RadioQualityRules.Verdict.UNKNOWN -> !strict && (consensus || sameArtist)
+            RadioQualityRules.Verdict.UNKNOWN -> !strict && (consensus || sameArtist || rootedNative || sharedArtist)
         }
 
     suspend fun select(seed:Song,native:List<Song>,similar:List<Song>,existing:List<Song>,disliked:Set<String>,
-        category:String,policy:SmartRadioAudioPolicy,limit:Int,nativeCategory:Boolean):List<Song> {
+        category:String,policy:SmartRadioAudioPolicy,limit:Int,nativeCategory:Boolean,quickStart:Boolean=false,
+        nativeFiltered:Boolean=false):List<Song> {
         if(limit<=0) return emptyList()
         data class Row(val song:Song,var n:Int?=null,var s:Int?=null)
         val rows=mutableListOf<Row>()
@@ -40,12 +43,17 @@ internal object HybridRadioIntelligence {
             (if(r.n!=null && r.s!=null) .12 else 0.0)+
             (if(RadioPreferenceMemory.rating(r.song)==LikeStatus.LIKE) .025 else 0.0)
         val ordered=rows.filter { !nativeCategory || it.n!=null }.sortedByDescending(::score)
-        // One bounded metadata wave, recording first. No user data or ratings
-        // sent to this public metadata service; tags may be absent/ambiguous.
-        withTimeoutOrNull(8500L) {
-            NativeRadioMetadata.recordings(listOf(seed)+ordered.take(5).map { it.song })
+        val nativeArtists=native.map { SoundalikeRules.key(it.artist) }.filter { it.isNotBlank() }.toSet()
+        val similarArtists=similar.map { SoundalikeRules.key(it.artist) }.filter { it.isNotBlank() }.toSet()
+        val sharedArtists=nativeArtists.intersect(similarArtists)
+        // Artist metadata covers more candidates per request. A slow lookup
+        // never consumes the complete provider budget or discards its rows.
+        withTimeoutOrNull(if(quickStart) 3500L else 6500L) {
             NativeRadioMetadata.artists(listOf(seed)+ordered.map { it.song })
-            NativeRadioMetadata.artists(ordered.map { it.song })
+            if(!quickStart || policy.strictGenre) {
+                NativeRadioMetadata.recordings(listOf(seed)+ordered.take(5).map { it.song })
+                NativeRadioMetadata.artists(ordered.map { it.song })
+            }
         }
         val root=NativeRadioMetadata.evidence(seed).genres
         val selected=mutableListOf<Song>()
@@ -56,9 +64,11 @@ internal object HybridRadioIntelligence {
             val e=NativeRadioMetadata.evidence(song)
             val verdict=RadioQualityRules.compare(root,e.genres,RadioCoherence.STRICT)
             val artist=SoundalikeRules.key(song.artist)
+            val nativeEvidence=r.n?.let { it < 24 || nativeFiltered } == true
             if(e.cover || !admits(verdict,policy.strictGenre,r.n!=null && r.s!=null,
-                artist.isNotBlank() && artist==SoundalikeRules.key(seed.artist))) continue
-            if((count[artist]?:0)>=2 || RadioPreferenceMemory.blocked(song)) continue
+                artist.isNotBlank() && artist==SoundalikeRules.key(seed.artist),
+                nativeEvidence,artist in sharedArtists)) continue
+            if((count[artist]?:0)>=4 || RadioPreferenceMemory.blocked(song)) continue
             count[artist]=(count[artist]?:0)+1
             selected.add(song)
         }

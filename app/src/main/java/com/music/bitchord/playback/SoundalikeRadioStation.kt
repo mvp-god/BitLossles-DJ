@@ -39,6 +39,16 @@ internal object SoundalikeRules {
     private fun stem(title:String) = key(title).replace(Regex("^(?:i just )?(?=died? in your arms)"), "")
         .replace(Regex(" (?:tonight|remastered(?: [0-9]{4})?|album version|radio edit)$"), "")
     fun equivalent(title:String,other:String) = key(title) == key(other)
+    private val featureSuffix=Regex("""(?i)\s*[\(\[]\s*(?:feat\.?|ft\.?|con|with|featuring)\s+([^\)\]]+)[\)\]]\s*$""")
+    fun titleForQuery(title:String)=title.replace(featureSuffix,"").trim()
+    fun sameSeed(title:String,artist:String,matchedTitle:String,matchedArtist:String):Boolean {
+        if(key(titleForQuery(title))!=key(titleForQuery(matchedTitle))) return false
+        val expected=QueueBuilder.artistSet(artist).map(::key).toSet()
+        val actual=QueueBuilder.artistSet(matchedArtist).map(::key).toSet()
+        val extra=featureSuffix.find(title)?.groupValues?.get(1)?.let { QueueBuilder.artistSet(it).map(::key).toSet() }.orEmpty()
+        return expected.isNotEmpty() && (expected==actual || (extra.isNotEmpty() &&
+            expected.all { it in actual } && actual.all { it in expected+extra }))
+    }
     private val remix = Regex("(?i)\\b(remix|rework|mashup|sped up|slowed|nightcore|turreo|tiktok version|extended mix|dance mix|reggaeton mix|radio edit|club mix)\\b")
     private val cover = Regex("(?i)\\b(cover|karaoke|tribute|instrumental cover|re recorded|re-recorded|re recording|rerecorded|demo|early version)\\b")
     private val live = Regex("(?i)\\b(live at|live from|live in|en vivo|en directo)\\b|\\(live\\)|- live$")
@@ -102,7 +112,7 @@ internal object SoundalikeClient {
         delay((nextRequest-now).coerceAtLeast(0))
         nextRequest=SystemClock.elapsedRealtime()+6000L
         val result=withContext(Dispatchers.IO) {
-            val url="https://soundalike.yassin.app/api/mobile/similar?title="+enc(seed.title.take(300))+
+            val url="https://soundalike.yassin.app/api/mobile/similar?title="+enc(SoundalikeRules.titleForQuery(seed.title).take(300))+
                 "&artist="+enc(seed.artist.take(300))+"&k=20&lang=same&list="+enc(kind)+"&platform=spotify"
             val c=URL(url).openConnection() as HttpURLConnection
             try {
@@ -133,8 +143,7 @@ internal object SoundalikeClient {
                 val query=obj.optJSONObject("query")
                 val title=engine?.optString("matched_title").orEmpty().ifBlank { query?.optString("title").orEmpty() }
                 val artist=engine?.optString("matched_artist").orEmpty().ifBlank { query?.optString("artist").orEmpty() }
-                if(!obj.optBoolean("ok") || !SoundalikeRules.equivalent(seed.title,title) ||
-                    SoundalikeRules.key(seed.artist)!=SoundalikeRules.key(artist))
+                if(!obj.optBoolean("ok") || !SoundalikeRules.sameSeed(seed.title,seed.artist,title,artist))
                     throw NativeRadioException("Soundalike no pudo confirmar la canción original.")
                 if(engine?.optString("list")!=kind) emptyList() else {
                     val arr=obj.optJSONArray("results")
@@ -192,13 +201,18 @@ internal class SoundalikeRadioStation(private val seed:Song) {
         } catch(e:CancellationException) { throw e }
         catch(e:NativeRadioException) { throw e }
         catch(_:Exception) { throw NativeRadioException("No se pudo conectar con Soundalike.") }
+        val deadline=SystemClock.elapsedRealtime()+if(quickStart) 8500L else 19000L
+        suspend fun boundedFetch(kind:String):List<SoundalikeTrack>? {
+            val left=deadline-SystemClock.elapsedRealtime()
+            return if(left>2200L) withTimeoutOrNull(minOf(if(quickStart) 5500L else 10000L,left-1500L)) { fetch(kind) } else null
+        }
         if(listeners==null) {
-            try { listeners=fetch("listeners") }
+            try { listeners=boundedFetch("listeners") }
             catch(e:CancellationException) { throw e }
             catch(e:NativeRadioException) { if(id=="sa-known") throw e }
         }
         if((!quickStart || listeners.orEmpty().isEmpty()) && main==null) {
-            try { main=fetch("main") }
+            try { main=boundedFetch("main") }
             catch(e:CancellationException) { throw e }
             catch(e:NativeRadioException) { if(listeners.orEmpty().isEmpty() || id=="sa-discover" || id=="sa-similar") throw e }
         }
@@ -211,10 +225,9 @@ internal class SoundalikeRadioStation(private val seed:Song) {
         val blocked=existing+seed
         val selected=ArrayList<Song>()
         val usedArtist=HashMap<String,Int>()
-        val deadline=SystemClock.elapsedRealtime()+24_000L
         fun add(t:SoundalikeTrack,s:Song) {
             val artist=SoundalikeRules.key(s.artist)
-            if(selected.size>=limit || s.videoId in disliked || (usedArtist[artist]?:0)>=2 ||
+            if(selected.size>=limit || s.videoId in disliked || (usedArtist[artist]?:0)>=4 ||
                 !policy.acceptsEdition(s) || blocked.any { QueueBuilder.isSameRecording(it,s) } ||
                 selected.any { QueueBuilder.isSameRecording(it,s) }) return
             if(!SoundalikeRules.allowed(seed,t,policy)) return
@@ -255,7 +268,7 @@ internal class SoundalikeRadioStation(private val seed:Song) {
         }
         // At most one additional API seed per wave. Prioritize the track the
         // listener actually chose, then other already queued root-circle tracks.
-        if(!quickStart && selected.size<limit && deadline-SystemClock.elapsedRealtime()>8000L) {
+        if(!quickStart && selected.size<limit && deadline-SystemClock.elapsedRealtime()>6500L) {
             val kind=if(id=="sa-similar" || id=="sa-discover") "main" else "listeners"
             val preferred=queuedAnchors[identity(current)]
             val anchors=(listOfNotNull(preferred)+queuedAnchors.values.toList().asReversed())
