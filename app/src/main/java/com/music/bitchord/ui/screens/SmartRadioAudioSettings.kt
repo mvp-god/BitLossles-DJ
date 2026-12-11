@@ -74,7 +74,7 @@ internal fun SmartRadioAudioSettings() {
             policy.allowRemixes) { update(policy.copy(allowRemixes = it)) }
     }
     SettingsGroup(header = "Configuración recomendada") {
-        Text("Los filtros de ambiente solo funcionan cuando YouTube Music los ofrece para la canción. Similares usa la radio relacionada si no existe un filtro específico. No se puede garantizar que todos los resultados sean grabaciones originales.",
+        Text("Las categorías nativas aparecen tal como las entrega YouTube Music para la estación activa. Si el servidor no ofrece filtros, solo aparece Todo. Las preferencias de audio pueden reducir los resultados. Last.fm sigue siendo opcional y no proporciona las categorías nativas.",
             modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         TextButton(onClick = { update(SmartRadioAudioPolicy()) }, modifier = Modifier.fillMaxWidth()) {
             Text("Restablecer preferencias", color = MaterialTheme.colorScheme.onSurface)

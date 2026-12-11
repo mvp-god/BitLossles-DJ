@@ -1353,7 +1353,7 @@ object InnertubeParser {
         return out.values.toList()
     }
 
-    data class RadioFilter(val label: String, val playlistId: String?, val videoId: String?, val params: String?)
+    data class RadioFilter(val label: String, val playlistId: String?, val videoId: String?, val params: String?, val watch: JsonObject? = null)
     data class RadioPage(val songs: List<Song>, val continuation: String?, val filters: List<RadioFilter>)
 
     /** Only consume filter endpoints and continuation tokens actually returned by the radio panel. */
@@ -1361,14 +1361,19 @@ object InnertubeParser {
         val panel = collectRenderers(root, "playlistPanelRenderer").firstOrNull()
             ?: collectRenderers(root, "playlistPanelContinuation").firstOrNull()
             ?: collectRenderers(root, "appendContinuationItemsAction").firstOrNull()
-        val chips = collectRenderers(root, "chipCloudChipRenderer").mapNotNull { chip ->
-            val label = chip.o("text").runs().ifBlank { chip.o("title").runs() }
-            val endpoint = collectRenderers(chip, "watchEndpoint").firstOrNull()
-                ?: return@mapNotNull null
+        val queue = collectRenderers(root, "musicQueueRenderer").firstOrNull()
+        val chips = collectRenderers(queue ?: panel ?: root, "chipCloudChipRenderer").mapNotNull { chip ->
+            val label = chip.o("text").runs().ifBlank { chip.o("text").s("simpleText").orEmpty() }
+                .ifBlank { chip.o("title").runs() }.ifBlank { chip.o("title").s("simpleText").orEmpty() }.trim()
+            val endpoint = collectRenderers(chip, "queueUpdateCommand").firstNotNullOfOrNull {
+                it.o("fetchContentsCommand").o("watchEndpoint")
+            } ?: collectRenderers(chip, "watchEndpoint").firstOrNull() ?: return@mapNotNull null
             val params = endpoint.s("params")?.takeIf { it.isNotBlank() }
             val playlist = endpoint.s("playlistId")?.takeIf { it.isNotBlank() }
-            if (label.isBlank() || (params == null && playlist == null)) null else RadioFilter(label, playlist, endpoint.s("videoId"), params)
-        }
+            if (label.isBlank() || (params == null && playlist == null)) null
+            else if (label.lowercase() in setOf("all","todo","todas","todos")) null
+            else RadioFilter(label, playlist, endpoint.s("videoId"), params, endpoint)
+        }.distinct()
         return RadioPage(parseWatchQueue(panel ?: root, preferAudio = preferAudio, preferVideo = preferVideo),
             panel?.let(::continuationToken), chips)
     }

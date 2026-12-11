@@ -2644,11 +2644,16 @@ private fun BitChordApp(
         val smartMode by com.music.bitchord.playback.SmartRadioSession.mode.collectAsStateWithLifecycle()
         val smartBusy by com.music.bitchord.playback.SmartRadioSession.busy.collectAsStateWithLifecycle()
         val smartMessage by com.music.bitchord.playback.SmartRadioSession.message.collectAsStateWithLifecycle()
+        val smartCategories by com.music.bitchord.playback.SmartRadioSession.categories.collectAsStateWithLifecycle()
+        val smartSelectedCategory by com.music.bitchord.playback.SmartRadioSession.selectedCategory.collectAsStateWithLifecycle()
         NowPlayingScreen(
             smartRadioMode = if (partyState.inParty) null else smartMode,
             smartRadioBusy = smartBusy,
             smartRadioMessage = smartMessage,
-            onSmartRadioMode = { mode -> controller?.sendCustomCommand(androidx.media3.session.SessionCommand(com.music.bitchord.playback.ACTION_SMART_RADIO, android.os.Bundle.EMPTY), android.os.Bundle().apply { putString("mode", mode.name) }) },
+            smartRadioCategories = smartCategories,
+            smartRadioSelectedCategory = smartSelectedCategory,
+            onSmartRadioCategory = { id -> controller?.sendCustomCommand(androidx.media3.session.SessionCommand(com.music.bitchord.playback.ACTION_SMART_RADIO, android.os.Bundle.EMPTY), android.os.Bundle().apply { putString("category", id) }) },
+            onSmartRadioMode = { _ -> controller?.sendCustomCommand(androidx.media3.session.SessionCommand(com.music.bitchord.playback.ACTION_SMART_RADIO, android.os.Bundle.EMPTY), android.os.Bundle().apply { putString("category", smartSelectedCategory) }) },
             song = displayedSong,
             playedBy = playedBy,
             accountName = account?.name,

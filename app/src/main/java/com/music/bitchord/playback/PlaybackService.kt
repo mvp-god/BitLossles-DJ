@@ -3548,6 +3548,7 @@ class PlaybackService : MediaLibraryService() {
         SmartRadioSession.busy.value = false
         smartPendingTarget = SmartRadioRanker.TARGET
         SmartRadioSession.mode.value = com.music.bitchord.data.model.SmartRadioMode.ALL
+        SmartRadioSession.resetCategories()
         SmartRadioSession.message.value = ""
         val requestToken = args.getString(EXTRA_BOUNDED_CONTEXT_SONGS) ?: return
         val request = BoundedContextRequests.take(requestToken) ?: return
@@ -3882,7 +3883,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
     /** Fetch first; replace only the future automatic tail, never the playing entry or manual/context rows. */
-    private suspend fun changeSmartRadio(mode: com.music.bitchord.data.model.SmartRadioMode): Boolean {
+    private suspend fun changeSmartRadio(mode: com.music.bitchord.data.model.SmartRadioMode, categoryId: String = "all"): Boolean {
         val initial = player ?: return false
         val seedItem = initial.currentMediaItem ?: return false
         if (SmartRadioSession.busy.value || ListenTogether.state.value.inParty ||
@@ -3893,8 +3894,19 @@ class PlaybackService : MediaLibraryService() {
         }
         val policy = SmartRadioAudioPreferences.read(this)
         val currentSeed = seedItem.toSong()
-        val more = smartStation?.let { it.mode == mode && !NativeRadioRules.newAnchor(it.seed, currentSeed) } == true && smartAppliedAudioPolicy == policy
-        val station = if (more) smartStation!! else SmartRadioStation(currentSeed, mode)
+        val prior = smartStation
+        val sameAnchor = prior != null && !NativeRadioRules.newAnchor(prior.seed, currentSeed)
+        val endpoint = if (categoryId == "all") null else SmartRadioSession.endpoint(categoryId)
+        if (categoryId != "all" && (!sameAnchor || endpoint == null || prior?.nativeSeedId == null)) {
+            SmartRadioSession.message.value = "El filtro pertenece a otra estación. Vuelve a seleccionar una categoría."
+            return false
+        }
+        val more = sameAnchor && prior != null && prior.mode == mode && prior.categoryId == categoryId && smartAppliedAudioPolicy == policy
+        val station = if (more) prior!! else SmartRadioStation(
+            if(sameAnchor) prior!!.seed else currentSeed, mode, categoryId, endpoint,
+            if(sameAnchor) prior?.nativeSeedId else null,
+            if(sameAnchor) prior!!.nativeFilters else emptyList(),
+        )
         val ahead = (initial.currentMediaItemIndex + 1 until initial.mediaItemCount).count { initial.getMediaItemAt(it).fromAutoplay }
         val target = SmartRadioRanker.target(ahead, more)
         if (more && ahead >= target) {
@@ -3943,6 +3955,7 @@ class PlaybackService : MediaLibraryService() {
             smartPendingTarget = target
             station.markQueued(fresh)
             SmartRadioSession.mode.value = mode
+            SmartRadioSession.publish(station)
             AppSettings.setAutoplay(true)
             if (AppSettings.dontRepeatSuggestions.value) sessionSongHistory += fresh
             val pending = (current.currentMediaItemIndex + 1 until current.mediaItemCount)
@@ -3951,7 +3964,7 @@ class PlaybackService : MediaLibraryService() {
             autoplaySeed = if (pending < target) null else seed.videoId
             saveQueueSnapshotImmediately(current)
             refreshCustomLayouts()
-            SmartRadioSession.message.value = "$pending recomendaciones · ${mode.label} · ${station.sourceLabel()}"
+            SmartRadioSession.message.value = "$pending recomendaciones · ${station.categoryLabel} · ${station.sourceLabel()}"
             return true
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -4038,12 +4051,15 @@ class PlaybackService : MediaLibraryService() {
             ?: (exoPlayer.currentMediaItemIndex + 1 until exoPlayer.mediaItemCount)
                 .count { exoPlayer.getMediaItemAt(it).fromAutoplay }
         val needed = autoTarget(party) - queuedAutoplay
-        if (needed <= 0) return
+        // A prefilled radio can already have 20 tracks. Still load its native chips.
+        val needsCategories = !party.inParty && smartStation?.nativeSeedId == null &&
+            (smartAppliedAudioPolicy?.externalEngine != true || AppSettings.lastfmApiKey.value.isBlank())
+        if (needed <= 0 && !needsCategories) return
         if (autoplaySeed == current.videoId) return
         autoplaySeed = current.videoId
         val stationGeneration = smartRadioGeneration
         autoplayLoadJob = scope.launch {
-            var remaining = needed
+            var remaining = needed.coerceAtLeast(1)
             var emptyRefreshesRemaining = MAX_AUTOPLAY_EMPTY_REFRESHES
             // Which song seeds the radio: this one first, then — when its radio
             // has nothing new left — the songs before it, one further back each
@@ -4100,6 +4116,11 @@ class PlaybackService : MediaLibraryService() {
                 ) {
                     return@launch
                 }
+                if (!latestParty.inParty && station != null) SmartRadioSession.publish(station)
+                if (needed <= 0 && station != null) {
+                    SmartRadioSession.message.value = "$queuedAutoplay recomendaciones · ${station.categoryLabel} · ${station.sourceLabel()}"
+                    return@launch
+                }
                 if (resolved.isNotEmpty()) {
                     if (latestParty.inParty) {
                         // Do not mutate ExoPlayer directly here. The server's
@@ -4137,7 +4158,7 @@ class PlaybackService : MediaLibraryService() {
                             if (station != null) {
                                 val pending = (latestPlayer.currentMediaItemIndex + 1 until latestPlayer.mediaItemCount)
                                     .count { latestPlayer.getMediaItemAt(it).fromAutoplay }
-                                SmartRadioSession.message.value = "$pending recomendaciones · ${station.mode.label} · ${station.sourceLabel()}"
+                                SmartRadioSession.message.value = "$pending recomendaciones · ${station.categoryLabel} · ${station.sourceLabel()}"
                             }
                         }
                     }
@@ -4158,7 +4179,7 @@ class PlaybackService : MediaLibraryService() {
                     SmartRadioSession.message.value = when(error) {
                         is NativeRadioException -> error.userMessage
                         is LastFmRadioException -> error.userMessage
-                        else -> "Sin más coincidencias por ahora en ${station.mode.label}. Puedes volver a cargar."
+                        else -> "Sin más coincidencias por ahora en ${station.categoryLabel}. Puedes volver a cargar."
                     }
                     return@launch
                 }
@@ -4567,6 +4588,7 @@ class PlaybackService : MediaLibraryService() {
             smartPendingTarget = SmartRadioRanker.TARGET
             SmartRadioSession.busy.value = false
             SmartRadioSession.mode.value = com.music.bitchord.data.model.SmartRadioMode.ALL
+        SmartRadioSession.resetCategories()
             SmartRadioSession.message.value = ""
             dropAutoplayTracksFromQueue()
         }
@@ -7078,6 +7100,7 @@ class PlaybackService : MediaLibraryService() {
         SmartRadioSession.busy.value = false
         smartPendingTarget = SmartRadioRanker.TARGET
         SmartRadioSession.mode.value = com.music.bitchord.data.model.SmartRadioMode.ALL
+        SmartRadioSession.resetCategories()
         SmartRadioSession.message.value = ""
         crossfade?.onSkipRequested()
         clearBoundedContext()
@@ -9821,9 +9844,11 @@ class PlaybackService : MediaLibraryService() {
                 ACTION_CLEAR_BOUNDED_CONTEXT -> clearBoundedContext()
                 ACTION_SMART_RADIO -> {
                     if (controller.packageName != packageName) return com.google.common.util.concurrent.Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
-                    val mode = com.music.bitchord.data.model.SmartRadioMode.entries.firstOrNull { it.name == args.getString("mode") }
+                    val category = args.getString("category")
+                    val mode = if(category != null) com.music.bitchord.data.model.SmartRadioMode.ALL else
+                        com.music.bitchord.data.model.SmartRadioMode.entries.firstOrNull { it.name == args.getString("mode") }
                     return scope.future {
-                        val ok = mode != null && changeSmartRadio(mode)
+                        val ok = mode != null && changeSmartRadio(mode, category ?: "all")
                         SessionResult(if (ok) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE)
                     }
                 }

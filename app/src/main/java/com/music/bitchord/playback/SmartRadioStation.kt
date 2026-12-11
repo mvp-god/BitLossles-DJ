@@ -1,6 +1,7 @@
 package com.music.bitchord.playback
 
 import com.music.bitchord.data.YtMusicRepository
+import com.music.bitchord.data.innertube.InnertubeParser
 import com.music.bitchord.data.LikeState
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.SmartRadioMode
@@ -34,7 +35,17 @@ internal object NativeRadioRules {
 }
 
 /** A station has an immutable seed. Cache and continuation belong to this one filter only. */
-internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode) {
+internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
+    val categoryId: String = "all",
+    private val nativeFilter: InnertubeParser.RadioFilter? = null,
+    private val filterSeedId: String? = null,
+    inheritedFilters: List<InnertubeParser.RadioFilter> = emptyList(),
+) {
+    var nativeFilters = inheritedFilters
+        private set
+    var nativeSeedId: String? = filterSeedId
+        private set
+    val categoryLabel: String get() = nativeFilter?.label ?: if(mode == SmartRadioMode.ALL) "Todo" else mode.label
     private val external = LastFmRadioStation(seed,mode)
     private var localDiscoveryKnown: List<Song>? = null
     private val candidates = LinkedHashMap<String, Song>()
@@ -62,7 +73,7 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode) {
     suspend fun tracks(existing: List<Song>, limit: Int, audioPolicy: SmartRadioAudioPolicy): List<Song> {
         if (limit <= 0) return emptyList()
         val lastFmKey = com.music.bitchord.data.settings.AppSettings.lastfmApiKey.value.trim()
-        lastFmActive = audioPolicy.externalEngine && lastFmKey.isNotBlank()
+        lastFmActive = nativeFilter == null && audioPolicy.externalEngine && lastFmKey.isNotBlank()
         if (lastFmActive) {
             val ratings = LikeState.overrides.value
             val known = if (mode == SmartRadioMode.DISCOVER) {
@@ -80,16 +91,25 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode) {
             return if (budget > 0) withTimeoutOrNull(budget) { block() } else null
         }
         if (!initialized) {
-            val id = request { youtubeSeedFor(seed) } ?: return emptyList()
+            val id = filterSeedId ?: request { youtubeSeedFor(seed) } ?: return emptyList()
+            nativeSeedId = id
             video = seed.isVideo && id == seed.videoId && !MusicOnlyPlayback.isActive() && !audioPolicy.preferStudio && audioPolicy.allowVideos
-            val page = request(6000L) { YtMusicRepository.classicRadioPage(id, video, audioPolicy.preferStudio || !audioPolicy.allowVideos).getOrThrow() } ?: return emptyList()
-            val chip = page.filters.firstOrNull { SmartRadioRanker.matches(mode, it.label) }
-            val initial = when {
-                mode == SmartRadioMode.ALL -> page
-                chip != null -> request(6000L) { YtMusicRepository.radioFilteredPage(id, chip, video, audioPolicy.preferStudio || !audioPolicy.allowVideos).getOrThrow() }
+            val preferAudio = audioPolicy.preferStudio || !audioPolicy.allowVideos
+            val initial = if (nativeFilter != null) {
+                request(9000L) { YtMusicRepository.radioFilteredPage(id, nativeFilter, video, preferAudio).getOrThrow() }
                     ?: throw NativeRadioException("YouTube Music tardó demasiado en aplicar el filtro.")
-                mode == SmartRadioMode.SIMILAR -> { relatedFallback = true; page }
-                else -> throw NativeRadioException("YouTube Music no ofrece el filtro ${mode.label} para esta canción.")
+            } else {
+                val page = request(10000L) { YtMusicRepository.classicRadioPage(id, video, preferAudio).getOrThrow() }
+                    ?: throw NativeRadioException("YouTube Music tardó demasiado en iniciar la radio.")
+                nativeFilters = page.filters
+                val chip = page.filters.firstOrNull { SmartRadioRanker.matches(mode, it.label) }
+                when {
+                    mode == SmartRadioMode.ALL -> page
+                    chip != null -> request(6000L) { YtMusicRepository.radioFilteredPage(id, chip, video, preferAudio).getOrThrow() }
+                        ?: throw NativeRadioException("YouTube Music tardó demasiado en aplicar el filtro.")
+                    mode == SmartRadioMode.SIMILAR -> { relatedFallback = true; page }
+                    else -> throw NativeRadioException("YouTube Music no ofrece el filtro ${mode.label} para esta canción.")
+                }
             }
             // The provider selects the candidates. Do not intersect mood playlists or import history.
             add(initial.songs)

@@ -347,6 +347,9 @@ internal fun InlineQueue(
     smartRadioBusy: Boolean = false,
     smartRadioMessage: String = "",
     onSmartRadioMode: ((com.music.bitchord.data.model.SmartRadioMode) -> Unit)? = null,
+    smartRadioCategories: List<Pair<String, String>> = emptyList(),
+    smartRadioSelectedCategory: String = "all",
+    onSmartRadioCategory: ((String) -> Unit)? = null,
     /**
      * Read-only: the party's running order is the host's while this is set, so
      * the queue is here to be looked at and scrolled, not worked.
@@ -674,16 +677,24 @@ internal fun InlineQueue(
                         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                             Text("Smart Radio", color = Color.White, style = MaterialTheme.typography.titleSmall)
                             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
-                                com.music.bitchord.data.model.SmartRadioMode.entries.forEach { mode ->
-                                    val selected = mode == smartRadioMode
-                                    Text(mode.label, color = if (selected) Color.Black else Color.White,
+                                val dynamic = onSmartRadioCategory != null
+                                val options = if(dynamic) smartRadioCategories else
+                                    com.music.bitchord.data.model.SmartRadioMode.entries.map { it.name to it.label }
+                                options.forEach { (id, label) ->
+                                    val selected = if(dynamic) id == smartRadioSelectedCategory else id == smartRadioMode.name
+                                    Text(label, color = if (selected) Color.Black else Color.White,
                                         modifier = Modifier.padding(end = 6.dp).clip(RoundedCornerShape(24.dp))
                                             .background(if (selected) Color.White else Color.White.copy(alpha = 0.16f))
-                                            .clickable(enabled = gesturesEnabled && !controlsLocked && !smartRadioBusy) { onSmartRadioMode(mode) }
+                                            .clickable(enabled = gesturesEnabled && !controlsLocked && !smartRadioBusy) {
+                                                if(dynamic) onSmartRadioCategory?.invoke(id)
+                                                else com.music.bitchord.data.model.SmartRadioMode.entries.firstOrNull { it.name == id }?.let { onSmartRadioMode(it) }
+                                            }
                                             .padding(horizontal = 14.dp, vertical = 9.dp))
                                 }
                             }
                             if (smartRadioBusy || smartRadioMessage.isNotBlank()) Text(smartRadioMessage, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodySmall)
+                            if (onSmartRadioCategory != null && smartRadioCategories.size <= 1 && !smartRadioBusy)
+                                Text("No hay filtros adicionales del servidor para esta estación.", color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }

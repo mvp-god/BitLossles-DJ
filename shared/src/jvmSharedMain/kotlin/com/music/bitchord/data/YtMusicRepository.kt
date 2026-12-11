@@ -662,13 +662,18 @@ object YtMusicRepository {
     suspend fun classicRadioPage(videoId:String, preferVideo:Boolean=false, preferAudio:Boolean=false):Result<InnertubeParser.RadioPage> =
         call("classicRadio:$videoId") {
             val first=InnertubeParser.parseRadioPage(Innertube.nextRadioEndpoint(videoId),preferVideo,preferAudio)
-            if(first.songs.any { it.videoId!=videoId } || first.continuation!=null) first
-            else InnertubeParser.parseRadioPage(Innertube.next(videoId),preferVideo,preferAudio)
+            if(first.filters.isNotEmpty() && (first.songs.any { it.videoId!=videoId } || first.continuation!=null)) first
+            else {
+                val mix = try { InnertubeParser.parseRadioPage(Innertube.next(videoId),preferVideo,preferAudio) }
+                catch(e: kotlinx.coroutines.CancellationException) { throw e }
+                catch(e: Exception) { if(first.songs.isNotEmpty()) first else throw e }
+                if(mix.filters.isNotEmpty() || (first.songs.none { it.videoId!=videoId } && first.continuation==null)) mix else first
+            }
         }
 
     suspend fun radioFilteredPage(videoId: String, filter: InnertubeParser.RadioFilter, preferVideo: Boolean, preferAudio: Boolean = false): Result<InnertubeParser.RadioPage> =
         call("radioFiltered:$videoId:${filter.label}") {
-            InnertubeParser.parseRadioPage(Innertube.nextRadioEndpoint(filter.videoId ?: videoId, filter.playlistId, filter.params), preferVideo, preferAudio)
+            InnertubeParser.parseRadioPage(Innertube.nextRadioEndpoint(filter.videoId ?: videoId, filter.playlistId, filter.params, filter.watch), preferVideo, preferAudio)
         }
 
     suspend fun radioMore(token: String, preferVideo: Boolean, preferAudio: Boolean = false): Result<InnertubeParser.RadioPage> =
