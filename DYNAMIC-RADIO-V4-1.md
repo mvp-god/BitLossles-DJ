@@ -1,0 +1,3 @@
+# Dynamic Radio 4.1
+
+Based on successful build #19. Remove Last.fm recommendation selection and key UI; force native mode even when legacy opt-in was saved. Original scrobbling untouched. Cache successful raw initial pages per station family/exact filter/seed/audio request for two minutes (12 entries maximum); never share consumed queue state. Serialize requests per station. Increase bounded continuation and audio conversion budgets, distinguish partial results, unavailable pages and exhausted results. Old queue remains until replacement succeeds; show explicit loading label. No extra speculative requests or acoustic ranking. Last.fm experimental source remains for historical tests, but is no longer selected by Smart Radio. Live verification required.

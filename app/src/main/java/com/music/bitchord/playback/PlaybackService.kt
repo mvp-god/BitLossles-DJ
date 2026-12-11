@@ -3906,6 +3906,7 @@ class PlaybackService : MediaLibraryService() {
             if(sameAnchor) prior!!.seed else currentSeed, mode, categoryId, endpoint,
             if(sameAnchor) prior?.nativeSeedId else null,
             if(sameAnchor) prior!!.nativeFilters else emptyList(),
+            if(sameAnchor) prior!!.pageCache else NativeRadioPageCache(),
         )
         val ahead = (initial.currentMediaItemIndex + 1 until initial.mediaItemCount).count { initial.getMediaItemAt(it).fromAutoplay }
         val target = SmartRadioRanker.target(ahead, more)
@@ -3915,7 +3916,7 @@ class PlaybackService : MediaLibraryService() {
         }
         val generation = ++smartRadioGeneration
         SmartRadioSession.busy.value = true
-        SmartRadioSession.message.value = "Buscando recomendaciones…"
+        SmartRadioSession.message.value = "Cargando ${station.categoryLabel}… Se conserva la cola actual hasta recibir resultados."
         autoplayLoadJob?.cancel()
         autoplayLoadJob = null
         autoplaySeed = null
@@ -3942,7 +3943,7 @@ class PlaybackService : MediaLibraryService() {
             }.map { current.getMediaItemAt(it).toSong() }
             val fresh = result.filterNot { song -> protectedNow.any { QueueBuilder.isSameRecording(it, song) } }
             if (fresh.isEmpty()) {
-                SmartRadioSession.message.value = "No hay suficientes coincidencias; se conservó la cola."
+                SmartRadioSession.message.value = station.batchStatus.ifBlank { "No hay suficientes coincidencias." } + " Se conservó la cola."
                 return false
             }
             val oldIndices = if (more) emptyList() else (current.currentMediaItemIndex + 1 until current.mediaItemCount)
@@ -3964,14 +3965,13 @@ class PlaybackService : MediaLibraryService() {
             autoplaySeed = if (pending < target) null else seed.videoId
             saveQueueSnapshotImmediately(current)
             refreshCustomLayouts()
-            SmartRadioSession.message.value = "$pending recomendaciones · ${station.categoryLabel} · ${station.sourceLabel()}"
+            SmartRadioSession.message.value = "$pending recomendaciones · ${station.categoryLabel} · ${station.sourceLabel()}" + station.batchStatus.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
             return true
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             android.util.Log.w("SmartRadio", "Category ${mode.name} failed: ${e.javaClass.simpleName}")
             if (generation == smartRadioGeneration) SmartRadioSession.message.value = when(e) {
-                is LastFmRadioException -> e.userMessage + " Se conservó la cola."
                 is NativeRadioException -> e.userMessage + " Se conservó la cola."
                 else -> "No se pudo actualizar la radio; se conservó la cola."
             }
@@ -4052,10 +4052,9 @@ class PlaybackService : MediaLibraryService() {
                 .count { exoPlayer.getMediaItemAt(it).fromAutoplay }
         val needed = autoTarget(party) - queuedAutoplay
         // A prefilled radio can already have 20 tracks. Still load its native chips.
-        val needsCategories = !party.inParty && smartStation?.nativeSeedId == null &&
-            (smartAppliedAudioPolicy?.externalEngine != true || AppSettings.lastfmApiKey.value.isBlank())
+        val needsCategories = !party.inParty && smartStation?.hasLoadedCategories != true
         if (needed <= 0 && !needsCategories) return
-        if (autoplaySeed == current.videoId) return
+        if (autoplayLoadJob?.isActive == true || autoplaySeed == current.videoId) return
         autoplaySeed = current.videoId
         val stationGeneration = smartRadioGeneration
         autoplayLoadJob = scope.launch {
@@ -4118,7 +4117,9 @@ class PlaybackService : MediaLibraryService() {
                 }
                 if (!latestParty.inParty && station != null) SmartRadioSession.publish(station)
                 if (needed <= 0 && station != null) {
-                    SmartRadioSession.message.value = "$queuedAutoplay recomendaciones · ${station.categoryLabel} · ${station.sourceLabel()}"
+                    SmartRadioSession.message.value = result.exceptionOrNull()?.let {
+                        if (it is NativeRadioException) it.userMessage else "No se pudieron cargar las categorías."
+                    } ?: "$queuedAutoplay recomendaciones · ${station.categoryLabel} · ${station.sourceLabel()}"
                     return@launch
                 }
                 if (resolved.isNotEmpty()) {
@@ -4158,7 +4159,7 @@ class PlaybackService : MediaLibraryService() {
                             if (station != null) {
                                 val pending = (latestPlayer.currentMediaItemIndex + 1 until latestPlayer.mediaItemCount)
                                     .count { latestPlayer.getMediaItemAt(it).fromAutoplay }
-                                SmartRadioSession.message.value = "$pending recomendaciones · ${station.categoryLabel} · ${station.sourceLabel()}"
+                                SmartRadioSession.message.value = "$pending recomendaciones · ${station.categoryLabel} · ${station.sourceLabel()}" + station.batchStatus.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
                             }
                         }
                     }
@@ -4178,8 +4179,7 @@ class PlaybackService : MediaLibraryService() {
                     val error = result.exceptionOrNull()
                     SmartRadioSession.message.value = when(error) {
                         is NativeRadioException -> error.userMessage
-                        is LastFmRadioException -> error.userMessage
-                        else -> "Sin más coincidencias por ahora en ${station.categoryLabel}. Puedes volver a cargar."
+                        else -> station.batchStatus.ifBlank { "Sin más coincidencias por ahora en ${station.categoryLabel}. Puedes volver a cargar." }
                     }
                     return@launch
                 }

@@ -9,6 +9,7 @@ on:
       - feature/smart-radio-v2
       - feature/native-radio-v3
       - feature/dynamic-radio-v4
+      - feature/dynamic-radio-v4-1
   workflow_dispatch:
 
 permissions:

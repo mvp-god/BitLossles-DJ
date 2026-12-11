@@ -6,12 +6,12 @@ import com.music.bitchord.data.LikeState
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.SmartRadioMode
 import com.music.bitchord.data.model.Song
-import com.music.bitchord.data.stats.ListeningStats
-import com.music.bitchord.data.stats.ReplayPeriod
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import android.os.SystemClock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 internal class NativeRadioException(val userMessage:String):java.io.IOException(userMessage)
 
@@ -34,28 +34,47 @@ internal object NativeRadioRules {
     }
 }
 
+/** Raw first pages only; cache is scoped to a station family and exact endpoint. */
+internal class NativeRadioPageCache(private val maxEntries: Int = 12, private val ttlMs: Long = 120_000L) {
+    internal data class Key(val seedId: String, val filter: InnertubeParser.RadioFilter?, val video: Boolean, val audio: Boolean)
+    private data class Entry(val page: InnertubeParser.RadioPage, val at: Long)
+    private val entries = LinkedHashMap<Key, Entry>(16, .75f, true)
+    @Synchronized fun get(key: Key, now: Long): InnertubeParser.RadioPage? {
+        val entry = entries[key] ?: return null
+        if (now - entry.at !in 0L until ttlMs) { entries.remove(key); return null }
+        return entry.page
+    }
+    @Synchronized fun put(key: Key, page: InnertubeParser.RadioPage, now: Long) {
+        if (page.songs.isEmpty() && page.filters.isEmpty()) return
+        entries[key] = Entry(page, now)
+        while (entries.size > maxEntries.coerceAtLeast(1)) entries.remove(entries.keys.first())
+    }
+}
+
 /** A station has an immutable seed. Cache and continuation belong to this one filter only. */
 internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
     val categoryId: String = "all",
     private val nativeFilter: InnertubeParser.RadioFilter? = null,
     private val filterSeedId: String? = null,
     inheritedFilters: List<InnertubeParser.RadioFilter> = emptyList(),
+    internal val pageCache: NativeRadioPageCache = NativeRadioPageCache(),
 ) {
     var nativeFilters = inheritedFilters
         private set
     var nativeSeedId: String? = filterSeedId
         private set
     val categoryLabel: String get() = nativeFilter?.label ?: if(mode == SmartRadioMode.ALL) "Todo" else mode.label
-    private val external = LastFmRadioStation(seed,mode)
-    private var localDiscoveryKnown: List<Song>? = null
+    private val loadLock = Mutex()
+    var batchStatus: String = ""
+        private set
+    val hasLoadedCategories: Boolean get() = initialized
     private val candidates = LinkedHashMap<String, Song>()
     private val visited = HashSet<String>()
     private var continuation: String? = null
     private var initialized = false
     private var video = false
     private var relatedFallback = false
-    private var lastFmActive = false
-    fun sourceLabel() = if (lastFmActive) "Last.fm + YouTube Music" else if (relatedFallback) "YouTube Music · radio relacionada" else "YouTube Music"
+    fun sourceLabel() = if (relatedFallback) "YouTube Music · radio relacionada" else "YouTube Music"
     private val used = LinkedHashMap<String, Song>()
     private val rejectedNative = HashSet<String>()
 
@@ -70,20 +89,12 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
         while (candidates.size > 1000) candidates.remove(candidates.keys.first())
     }
 
-    suspend fun tracks(existing: List<Song>, limit: Int, audioPolicy: SmartRadioAudioPolicy): List<Song> {
+    suspend fun tracks(existing: List<Song>, limit: Int, audioPolicy: SmartRadioAudioPolicy): List<Song> =
+        loadLock.withLock { loadTracks(existing, limit, audioPolicy) }
+
+    private suspend fun loadTracks(existing: List<Song>, limit: Int, audioPolicy: SmartRadioAudioPolicy): List<Song> {
         if (limit <= 0) return emptyList()
-        val lastFmKey = com.music.bitchord.data.settings.AppSettings.lastfmApiKey.value.trim()
-        lastFmActive = nativeFilter == null && audioPolicy.externalEngine && lastFmKey.isNotBlank()
-        if (lastFmActive) {
-            val ratings = LikeState.overrides.value
-            val known = if (mode == SmartRadioMode.DISCOVER) {
-                localDiscoveryKnown ?: ListeningStats.summary(ReplayPeriod.ALL_TIME).songs.map { it.song }
-                    .also { localDiscoveryKnown = it }
-            } else emptyList()
-            return external.tracks(lastFmKey,existing + used.values,limit,audioPolicy,known,
-                ratings.filterValues { it == LikeStatus.LIKE }.keys,
-                ratings.filterValues { it == LikeStatus.DISLIKE }.keys)
-        }
+        batchStatus = ""
         val deadline = SystemClock.elapsedRealtime() + 30_000L
         fun remaining() = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
         suspend fun <T> request(maxMs: Long = 4000L, block: suspend () -> T): T? {
@@ -95,18 +106,25 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
             nativeSeedId = id
             video = seed.isVideo && id == seed.videoId && !MusicOnlyPlayback.isActive() && !audioPolicy.preferStudio && audioPolicy.allowVideos
             val preferAudio = audioPolicy.preferStudio || !audioPolicy.allowVideos
+            suspend fun firstPage(filter: InnertubeParser.RadioFilter?): InnertubeParser.RadioPage {
+                val cacheKey = NativeRadioPageCache.Key(id, filter, video, preferAudio)
+                pageCache.get(cacheKey, SystemClock.elapsedRealtime())?.let { return it }
+                val response = request(10000L) {
+                    if (filter == null) YtMusicRepository.classicRadioPage(id, video, preferAudio).getOrThrow()
+                    else YtMusicRepository.radioFilteredPage(id, filter, video, preferAudio).getOrThrow()
+                } ?: throw NativeRadioException("YouTube Music tardó demasiado en cargar la categoría.")
+                pageCache.put(cacheKey, response, SystemClock.elapsedRealtime())
+                return response
+            }
             val initial = if (nativeFilter != null) {
-                request(9000L) { YtMusicRepository.radioFilteredPage(id, nativeFilter, video, preferAudio).getOrThrow() }
-                    ?: throw NativeRadioException("YouTube Music tardó demasiado en aplicar el filtro.")
+                firstPage(nativeFilter)
             } else {
-                val page = request(10000L) { YtMusicRepository.classicRadioPage(id, video, preferAudio).getOrThrow() }
-                    ?: throw NativeRadioException("YouTube Music tardó demasiado en iniciar la radio.")
+                val page = firstPage(null)
                 nativeFilters = page.filters
                 val chip = page.filters.firstOrNull { SmartRadioRanker.matches(mode, it.label) }
                 when {
                     mode == SmartRadioMode.ALL -> page
-                    chip != null -> request(6000L) { YtMusicRepository.radioFilteredPage(id, chip, video, preferAudio).getOrThrow() }
-                        ?: throw NativeRadioException("YouTube Music tardó demasiado en aplicar el filtro.")
+                    chip != null -> firstPage(chip)
                     mode == SmartRadioMode.SIMILAR -> { relatedFallback = true; page }
                     else -> throw NativeRadioException("YouTube Music no ofrece el filtro ${mode.label} para esta canción.")
                 }
@@ -122,6 +140,8 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
         val selected = ArrayList<Song>()
         var conversions = 0
         var pages = 0
+        var deferredVideos = 0
+        var continuationFailed = false
         val examined = HashSet<String>()
         while (selected.size < limit && remaining() > 0) {
             val snapshot = candidates.values.filter { it.videoId !in examined && it.videoId !in rejectedNative }
@@ -134,7 +154,7 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
                 var song = original
                 if (audioPolicy.isVideo(song) && (audioPolicy.preferStudio || !audioPolicy.allowVideos)) {
                     val cached = YtMusicRepository.cachedAudioVersion(song.videoId)
-                    val audio = cached ?: if (conversions < 4) {
+                    val audio = cached ?: if (conversions < 6) {
                         conversions++
                         request(1600L) { YtMusicRepository.resolveAudio(song) }
                     } else null
@@ -143,6 +163,7 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
                     else if (!audioPolicy.allowVideos) {
                         // Do not permanently reject a row solely because this batch exhausted its lookup budget.
                         if (audio != null) rejectedNative.add(original.videoId)
+                        else deferredVideos++
                         continue
                     }
                 }
@@ -154,13 +175,22 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
             }
             if (selected.size >= limit || remaining() <= 0) break
             val token = continuation ?: break
-            if (token in visited || pages++ >= 5) break
+            if (token in visited || pages++ >= 7) break
             val page = request(6000L) {
                 YtMusicRepository.radioMore(token, video, audioPolicy.preferStudio || !audioPolicy.allowVideos).getOrNull()
-            } ?: break
+            }
+            if (page == null) { continuationFailed = true; break }
             visited.add(token)
             add(page.songs)
             continuation = page.continuation?.takeIf { it !in visited }
+        }
+        batchStatus = when {
+            selected.size >= limit -> ""
+            continuationFailed -> "No se pudo cargar otra página del servidor; puedes reintentar."
+            remaining() <= 0 -> "Límite de espera alcanzado; puedes cargar más."
+            deferredVideos > 0 -> "Algunos videos requieren una versión de audio equivalente; puedes cargar más."
+            continuation == null -> "Sin más resultados nativos que cumplan las preferencias."
+            else -> "Resultados parciales; puedes cargar más."
         }
         return selected
     }
