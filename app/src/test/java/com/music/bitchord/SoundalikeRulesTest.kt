@@ -56,6 +56,12 @@ class SoundalikeRulesTest {
         assertFalse(SoundalikeRules.sameSeed("MIA (con Drake)","Bad Bunny","MIA","Different Artist"))
         assertFalse(SoundalikeRules.sameSeed("MIA (con Drake)","Bad Bunny","MIA","Bad Bunny, Other Artist"))
     }
+    @Test fun categoryExpansionPreservesSourceKind() {
+        assertEquals(setOf("listeners"),SoundalikeRules.expansionKinds("sa-known"))
+        assertEquals(setOf("main"),SoundalikeRules.expansionKinds("sa-similar"))
+        assertEquals(setOf("main"),SoundalikeRules.expansionKinds("sa-discover"))
+        assertEquals(setOf("main","listeners"),SoundalikeRules.expansionKinds("all"))
+    }
     @Test fun requiresCatalogIdentityAndNeverVideo() {
         val t=SoundalikeTrack("Déjame Entrar","Makano")
         val s=Song("a","Dejame Entrar","Makano",null,artistId="artist",albumId="album")

@@ -86,6 +86,12 @@ internal object SoundalikeRules {
         val seen=hashSetOf<String>()
         return rows.values.sortedByDescending { scores[it.id] ?: 0.0 }.filter { seen.add(it.identity) }
     }
+    /** Expansion evidence never leaks from Listeners to Main or vice versa. */
+    fun expansionKinds(category:String):Set<String> = when(category) {
+        "sa-known" -> setOf("listeners")
+        "sa-similar","sa-discover" -> setOf("main")
+        else -> setOf("main","listeners")
+    }
     /** A fresh neighbor must stay in the root artist circle, or be supported
      * by two distinct root-circle artists. Never treat the API match as popularity. */
     fun expansionAllowed(candidate:SoundalikeTrack,rootArtists:Set<String>,supportingArtists:Set<String>):Boolean =
@@ -113,7 +119,7 @@ internal object SoundalikeClient {
         nextRequest=SystemClock.elapsedRealtime()+6000L
         val result=withContext(Dispatchers.IO) {
             val url="https://soundalike.yassin.app/api/mobile/similar?title="+enc(SoundalikeRules.titleForQuery(seed.title).take(300))+
-                "&artist="+enc(seed.artist.take(300))+"&k=20&lang=same&list="+enc(kind)+"&platform=spotify"
+                "&artist="+enc(seed.artist.take(300))+"&k=50&lang=same&list="+enc(kind)+"&platform=spotify"
             val c=URL(url).openConnection() as HttpURLConnection
             try {
                 c.connectTimeout=5000
@@ -157,7 +163,7 @@ internal object SoundalikeClient {
                 }
             } finally { c.disconnect() }
         }
-        cache[cacheKey]=Cache(SystemClock.elapsedRealtime(),result)
+        if(result.isNotEmpty()) cache[cacheKey]=Cache(SystemClock.elapsedRealtime(),result)
         while(cache.size>40) cache.remove(cache.keys.first())
         result
     }
@@ -172,6 +178,12 @@ internal class SoundalikeRadioStation(private val seed:Song) {
     private val expandedAnchors=LinkedHashSet<String>()
     private val neighbors=LinkedHashMap<String,SoundalikeTrack>()
     private val evidence=HashMap<String,MutableSet<String>>()
+    private fun neighborKey(kind:String,track:SoundalikeTrack)="$kind|${track.id}"
+    private fun neighborRows(category:String,rootArtists:Set<String>) =
+        neighbors.entries.filter { (k,t) ->
+            k.substringBefore('|') in SoundalikeRules.expansionKinds(category) &&
+                SoundalikeRules.expansionAllowed(t,rootArtists,evidence[k].orEmpty())
+        }.map { it.value }.distinctBy { it.id }
     private fun identity(song:Song)=SoundalikeRules.key(song.artist)+"|"+SoundalikeRules.key(song.title)
 
     fun cachedTracks(category:String,existing:List<Song>,disliked:Set<String>,
@@ -206,7 +218,8 @@ internal class SoundalikeRadioStation(private val seed:Song) {
         while(expandedAnchors.size>2000) expandedAnchors.remove(expandedAnchors.first())
     }
     suspend fun tracks(category:String,mode:SmartRadioMode,existing:List<Song>,disliked:Set<String>,limit:Int,
-        policy:SmartRadioAudioPolicy, quickStart:Boolean = false, current:Song = seed):List<Song> = lock.withLock {
+        policy:SmartRadioAudioPolicy, quickStart:Boolean = false, current:Song = seed,
+        catalogRows:List<Song> = emptyList()):List<Song> = lock.withLock {
         if(limit<=0) return@withLock emptyList()
         val id=if(category=="all" && mode==SmartRadioMode.DISCOVER) "sa-discover" else
             if(category=="all" && mode==SmartRadioMode.SIMILAR) "sa-similar" else category
@@ -246,6 +259,10 @@ internal class SoundalikeRadioStation(private val seed:Song) {
             .filter { SoundalikeRules.allowed(seed,it,policy) }.map { SoundalikeRules.key(it.artist) }.toSet() +
             SoundalikeRules.key(seed.artist)
         val blocked=existing+seed
+        // Native catalogue rows already in the station are exact-match evidence:
+        // reuse them rather than issuing one additional search per track.
+        val catalog=catalogRows.filter { !it.isVideo && !it.albumId.isNullOrBlank() && !it.artistId.isNullOrBlank() }
+            .groupBy(::identity)
         val selected=ArrayList<Song>()
         val usedArtist=HashMap<String,Int>()
         fun add(t:SoundalikeTrack,s:Song) {
@@ -268,7 +285,8 @@ internal class SoundalikeRadioStation(private val seed:Song) {
                 batch.map { t -> async {
                     t to (resolved[t.id] ?: run {
                         val left=deadline-SystemClock.elapsedRealtime()
-                        if(left<=0) null else withTimeoutOrNull(minOf(4500L,left)) {
+                        catalog[t.identity]?.firstOrNull { SoundalikeRules.matches(t,it) && policy.acceptsEdition(it) }
+                            ?: if(left<=0) null else withTimeoutOrNull(minOf(4500L,left)) {
                             try {
                                 YtMusicRepository.search(t.title+" "+t.artist,SearchFilter.SONGS).getOrThrow()
                                     .filterIsInstance<SearchResult.Track>().map { it.song }
@@ -285,10 +303,14 @@ internal class SoundalikeRadioStation(private val seed:Song) {
             }
         }
         }
-        resolveRows(ranked)
+        // Keep some time for a fresh anchor when root rows are nearly exhausted.
+        // Reuse already-resolved tracks first, then resolve new rows.
+        val warm=ranked.filter { resolved[it.id]!=null || catalog.containsKey(it.identity) }
+        resolveRows(warm)
         if(!quickStart && selected.size<limit) {
-            resolveRows(neighbors.values.filter { SoundalikeRules.expansionAllowed(it,rootArtists,evidence[it.id].orEmpty()) })
+            resolveRows(neighborRows(id,rootArtists))
         }
+        resolveRows(if(quickStart) ranked else ranked.take(24))
         // At most one additional API seed per wave. Prioritize the track the
         // listener actually chose, then other already queued root-circle tracks.
         if(!quickStart && selected.size<limit && deadline-SystemClock.elapsedRealtime()>6500L) {
@@ -313,13 +335,15 @@ internal class SoundalikeRadioStation(private val seed:Song) {
                     for(t in rows) {
                         if(!SoundalikeRules.allowed(seed,t,policy) || !SoundalikeRules.allowed(anchor,t,policy) ||
                             (kind=="main" && (t.match ?: 0)<70)) continue
-                        evidence.getOrPut(t.id) { linkedSetOf() }.add(SoundalikeRules.key(anchor.artist))
-                        neighbors.putIfAbsent(t.id,t)
+                        val nk=neighborKey(kind,t)
+                        evidence.getOrPut(nk) { linkedSetOf() }.add(SoundalikeRules.key(anchor.artist))
+                        neighbors.putIfAbsent(nk,t)
                     }
-                    resolveRows(neighbors.values.filter { SoundalikeRules.expansionAllowed(it,rootArtists,evidence[it.id].orEmpty()) })
+                    resolveRows(neighborRows(id,rootArtists))
                 }
             }
         }
+        if(!quickStart && selected.size<limit) resolveRows(ranked)
         trimCaches()
         selected
     }

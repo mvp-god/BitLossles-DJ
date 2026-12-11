@@ -36,6 +36,24 @@ class HybridIntelligenceTest {
         assertFalse(HybridRadioIntelligence.categoryEligible("native-1-0",true,false,true,true))
         assertTrue(HybridRadioIntelligence.categoryEligible("native-1-0",true,true,true,false))
     }
+    @Test fun similarAndDiscoveryCannotSilentlyReuseGeneralRadio() {
+        for(category in listOf("sa-similar","sa-discover")) {
+            assertFalse(HybridRadioIntelligence.categoryEligible(category,false,false,true,false))
+            assertTrue(HybridRadioIntelligence.categoryEligible(category,false,false,false,true))
+            assertTrue(HybridRadioIntelligence.categoryEligible(category,false,true,true,false))
+        }
+        assertTrue(HybridRadioIntelligence.categoryEligible("all",false,false,true,false))
+    }
+    @Test fun nativeExpansionDoesNotCrossKnownGenreConflicts() {
+        val u=RadioQualityRules.Verdict.UNKNOWN
+        val m=RadioQualityRules.Verdict.MATCH
+        val x=RadioQualityRules.Verdict.MISMATCH
+        assertTrue(HybridRadioIntelligence.expansionAllowed(m,false,true))
+        assertTrue(HybridRadioIntelligence.expansionAllowed(u,true,false))
+        assertFalse(HybridRadioIntelligence.expansionAllowed(u,false,false))
+        assertFalse(HybridRadioIntelligence.expansionAllowed(u,true,true))
+        assertFalse(HybridRadioIntelligence.expansionAllowed(x,true,false))
+    }
     @Test fun restoresPendingInOriginalOrderExcludingPlayedAndDisliked() {
         val a=com.music.bitchord.data.model.Song("a","A","Artist",null)
         val b=a.copy(videoId="b",title="B")

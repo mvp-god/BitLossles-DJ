@@ -27,8 +27,19 @@ internal object HybridRadioIntelligence {
     fun categoryEligible(category:String,nativeCategory:Boolean,nativeFiltered:Boolean,
         nativeEvidence:Boolean,soundalikeEvidence:Boolean):Boolean = when {
         nativeCategory -> nativeFiltered && nativeEvidence
-        category=="sa-known" -> soundalikeEvidence || (nativeFiltered && nativeEvidence)
+        category in setOf("sa-known","sa-similar","sa-discover") -> soundalikeEvidence || (nativeFiltered && nativeEvidence)
         else -> true
+    }
+
+    /** Expansion stays in the original station's artist circle unless genre evidence verifies a new artist. */
+    fun expansionAllowed(verdict:RadioQualityRules.Verdict,inRootCircle:Boolean,strict:Boolean):Boolean =
+        verdict==RadioQualityRules.Verdict.MATCH ||
+            (verdict==RadioQualityRules.Verdict.UNKNOWN && inRootCircle && !strict)
+
+    fun expansionAllowed(seed:Song,song:Song,rootArtists:Set<String>,policy:SmartRadioAudioPolicy):Boolean {
+        val e=NativeRadioMetadata.evidence(song)
+        val verdict=RadioQualityRules.compare(NativeRadioMetadata.evidence(seed).genres,e.genres,RadioCoherence.STRICT)
+        return !e.cover && expansionAllowed(verdict,SoundalikeRules.key(song.artist) in rootArtists,policy.strictGenre)
     }
 
     suspend fun select(seed:Song,native:List<Song>,similar:List<Song>,existing:List<Song>,disliked:Set<String>,

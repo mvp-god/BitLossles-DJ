@@ -4039,7 +4039,10 @@ class PlaybackService : MediaLibraryService() {
             if (fresh.isEmpty()) {
                 SmartRadioSession.message.value = "${station.categoryLabel}: sin coincidencias válidas por ahora; se mantiene la cola anterior."
                 prior?.let { SmartRadioSession.publish(it) }
-                autoplaySeed = seed.videoId
+                if(more && policy.externalEngine) {
+                    smartPendingTarget=target
+                    autoplaySeed=null
+                } else autoplaySeed = seed.videoId
                 return false
             }
             val oldIndices = if (more) emptyList() else (current.currentMediaItemIndex + 1 until current.mediaItemCount)
