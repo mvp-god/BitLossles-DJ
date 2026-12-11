@@ -17,7 +17,7 @@ class DynamicRadioTest {
                 {"chipCloudChipRenderer":{"text":{"runs":[{"text":"Populares"}]},"navigationEndpoint":{"watchEndpoint":{"playlistId":"RDpop","params":"popular-token"}}}},
                 {"chipCloudChipRenderer":{"text":{"runs":[{"text":"Bachata"}]},"navigationEndpoint":{"watchEndpoint":{"playlistId":"RDgenre"}}}},
                 {"chipCloudChipRenderer":{"text":{"runs":[{"text":"No endpoint"}]}}}
-            ]}}},"content":{"playlistPanelRenderer":{"contents":[]}}}}
+            ]}},"content":{"playlistPanelRenderer":{"contents":[]}}}}
         """.trimIndent())
         assertEquals(listOf("Música conocida","Populares","Bachata"),page.filters.map{it.label})
         assertEquals("known-token",page.filters[0].params)
