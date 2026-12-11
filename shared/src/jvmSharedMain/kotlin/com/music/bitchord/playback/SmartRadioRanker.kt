@@ -18,7 +18,7 @@ object SmartRadioRanker {
      * Same matching semantics as QueueBuilder.isSameRecording, without
      * repeatedly normalizing every reference for every candidate.
      */
-    private class RecordingIndex(songs: Collection<Song>) {
+    internal class RecordingIndex(songs: Collection<Song>) {
         private val ids = HashMap<String, Int>()
         private val titles = HashMap<String, Int>()
         private val unknownArtist = HashMap<String, Int>()

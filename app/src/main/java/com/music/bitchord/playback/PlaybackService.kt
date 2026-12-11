@@ -3926,10 +3926,13 @@ class PlaybackService : MediaLibraryService() {
             SmartRadioSession.mode.value = mode
             AppSettings.setAutoplay(true)
             if (AppSettings.dontRepeatSuggestions.value) sessionSongHistory += fresh
-            autoplaySeed = seed.videoId
+            val pending = (current.currentMediaItemIndex + 1 until current.mediaItemCount)
+                .count { current.getMediaItemAt(it).fromAutoplay }
+            // A partial initial popular batch should not latch the loader shut.
+            autoplaySeed = if (mode == com.music.bitchord.data.model.SmartRadioMode.POPULAR && pending < target) null else seed.videoId
             saveQueueSnapshotImmediately(current)
             refreshCustomLayouts()
-            SmartRadioSession.message.value = "${fresh.size} recomendaciones · ${mode.label}"
+            SmartRadioSession.message.value = "$pending recomendaciones · ${mode.label}"
             return true
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -4109,6 +4112,11 @@ class PlaybackService : MediaLibraryService() {
                         if (fresh.isNotEmpty()) {
                             latestPlayer.addMediaItems(fresh.map { it.toMediaItem() })
                             station?.markQueued(fresh)
+                            if (station?.mode == com.music.bitchord.data.model.SmartRadioMode.POPULAR) {
+                                val pending = (latestPlayer.currentMediaItemIndex + 1 until latestPlayer.mediaItemCount)
+                                    .count { latestPlayer.getMediaItemAt(it).fromAutoplay }
+                                SmartRadioSession.message.value = "$pending recomendaciones · Populares"
+                            }
                         }
                     }
                     if (AppSettings.dontRepeatSuggestions.value) sessionSongHistory += resolved

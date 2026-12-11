@@ -5,6 +5,9 @@ import com.music.bitchord.data.LikeState
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.SmartRadioMode
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.SearchFilter
+import com.music.bitchord.data.model.SearchResult
+import com.music.bitchord.data.model.BrowseType
 import com.music.bitchord.data.stats.ListeningStats
 import com.music.bitchord.data.stats.ReplayPeriod
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +31,16 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode) {
     private val moodVisited = HashSet<String>()
     private val artistIds = HashSet<String>()
     private val used = LinkedHashMap<String, Song>()
+    private val popularGenreTracks = LinkedHashMap<String, Song>()
+    private val popularPlaylists = ArrayDeque<Pair<String, String>>()
+    private val originalRadio = LinkedHashMap<String, Song>()
+    private var popularSearchRound = 0
+    private var popularGenre: String? = null
+    private var popularSeedReady = false
+    private var popularListsReady = false
+    private var popularMore: String? = null
+    private val popularTokens = HashSet<String>()
+    private val popularTriedVideos = HashSet<String>()
 
     fun markQueued(songs: List<Song>) {
         songs.forEach { used[it.videoId] = it }
@@ -40,8 +53,148 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode) {
         while (candidates.size > 1000) candidates.remove(candidates.keys.first())
     }
 
+    /** A separate bounded path; fetch the seed's catalogue and curated genre hits
+     * rather than relying on a tiny intersection of three unrelated artist shelves. */
+    private suspend fun popularTracks(existing: List<Song>, limit: Int, policy: SmartRadioAudioPolicy): List<Song> {
+        val deadline = SystemClock.elapsedRealtime() + 27_000L
+        fun remaining() = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        suspend fun <T> request(maxMs: Long = 3500L, block: suspend () -> T): T? {
+            val budget = minOf(maxMs, remaining())
+            return if (budget > 0) withTimeoutOrNull(budget) { block() } else null
+        }
+        val preferAudio = policy.preferStudio || !policy.allowVideos
+        if (!initialized) {
+            val id = request { youtubeSeedFor(seed) } ?: return emptyList()
+            val page = request(5000L) { YtMusicRepository.radioPage(id, preferAudio = preferAudio).getOrNull() }
+                ?: return emptyList()
+            add(page.songs)
+            page.songs.forEach { originalRadio[it.videoId] = it }
+            continuation = page.continuation
+            initialized = true
+        }
+        if (!popularSeedReady) {
+            val artistId = seed.artistId ?: request {
+                YtMusicRepository.findArtistPageId(seed.artist).getOrNull()
+            }
+            if (artistId != null) {
+                val artist = request { YtMusicRepository.artistLanding(artistId).getOrNull() }
+                if (artist != null) {
+                    popularGenre = SmartRadioPopularRules.genre(artist.description)
+                    evidence = artist.songs.filter { SmartRadioPopularRules.sameArtist(seed,it) }.take(40)
+                    add(evidence)
+                    popularSeedReady = true
+                }
+            } else popularSeedReady = true
+        }
+        val genre = popularGenre
+        if (!popularListsReady && remaining() > 6000L && popularPlaylists.isEmpty() && popularMore == null) {
+            val query = when {
+                genre != null && popularSearchRound == 0 -> "$genre éxitos"
+                genre != null -> "$genre hits"
+                popularSearchRound == 0 -> "${seed.artist} ${seed.title}"
+                else -> "${seed.artist} éxitos"
+            }
+            val rows = request { YtMusicRepository.search(query, SearchFilter.PLAYLISTS).getOrNull() }
+            if (rows != null) {
+                val lists = rows.filterIsInstance<SearchResult.Browse>().map { it.item }
+                    .filter { it.type == BrowseType.PLAYLIST }
+                    .sortedByDescending { it.subtitle.contains("YouTube Music", ignoreCase = true) }
+                    .mapNotNull { item ->
+                        val g = genre ?: SmartRadioPopularRules.genreFromHitsTitle(item.title)
+                        if (g != null && SmartRadioPopularRules.isHitsTitle(item.title,g) && "list:${item.browseId}" !in popularTokens)
+                            item.browseId to g else null
+                    }.distinctBy { it.first }.take(8)
+                popularPlaylists.addAll(lists)
+                popularSearchRound++
+                popularListsReady = popularSearchRound >= 2
+            }
+        }
+        val ratings = LikeState.overrides.value
+        val selected = mutableListOf<Song>()
+        val protected = existing + used.values + seed
+        suspend fun pick(): List<Song> {
+            val available = candidates.values.toList()
+            val genreEvidence = popularGenreTracks.values.toList()
+            val tops = evidence
+            val already = protected + selected
+            val dislikes = ratings.filterValues { it == LikeStatus.DISLIKE }.keys
+            val ranked = withContext(Dispatchers.Default) {
+                val eligible = SmartRadioPopularRules.eligible(seed, available, genreEvidence)
+                // Genre-hit playlists supply both popularity and style evidence;
+                // artist top songs remain a conservative fallback without genre metadata.
+                SmartRadioRanker.select(SmartRadioMode.POPULAR, seed, already, eligible,
+                    emptyList(), emptySet(), dislikes, genreEvidence + tops,
+                    (limit - selected.size + 16).coerceAtLeast(0), audioPolicy = policy)
+            }
+            val fresh = ranked.filterNot { !policy.allowVideos && policy.isVideo(it) && it.videoId in popularTriedVideos }
+            return policy.prepare(already, fresh, limit - selected.size) { song ->
+                val cached = YtMusicRepository.cachedAudioVersion(song.videoId)
+                if (cached != null) {
+                    popularTriedVideos.add(song.videoId)
+                    cached
+                } else if (remaining() > 400L) {
+                    // Do not repeatedly spend the batch on the same unavailable video.
+                    val converted = request(1800L) { YtMusicRepository.resolveAudio(song) }
+                    if (converted != null) popularTriedVideos.add(song.videoId)
+                    converted
+                } else null
+            }
+        }
+        // Preserve enough time for video resolution; use audio pairs up front.
+        repeat(5) {
+            if (remaining() <= 0L || selected.size >= limit) return selected
+            val id = popularPlaylists.firstOrNull()
+            val token = popularMore
+            if (remaining() > 5000L && (id != null || token != null)) {
+                val page = request {
+                    if (token != null) YtMusicRepository.moreSongs(token).getOrNull()
+                    else YtMusicRepository.browseSongs(id!!.first).getOrNull()
+                }
+                if (page != null) {
+                    if (token != null) popularTokens.add(token) else {
+                        popularPlaylists.removeFirst()
+                        popularTokens.add("list:${id!!.first}")
+                    }
+                    val radioSnapshot = originalRadio.values.toList()
+                    val lockedGenre = popularGenre
+                    val fits = token != null || (id != null && (lockedGenre == null || lockedGenre == id.second) && withContext(Dispatchers.Default) {
+                        SmartRadioPopularRules.playlistFits(seed,radioSnapshot,page.songs)
+                    })
+                    if (fits) {
+                        if (popularGenre == null && id != null) popularGenre = id.second
+                        page.songs.forEach { popularGenreTracks[it.videoId] = it }
+                        // If genre evidence arrived after the conservative artist fallback,
+                        // remove provisional candidates not backed by that genre.
+                        val approved = popularGenreTracks.values.toList()
+                        val kept = withContext(Dispatchers.Default) {
+                            SmartRadioPopularRules.eligible(seed, selected.toList(), approved)
+                        }
+                        selected.clear(); selected.addAll(kept)
+                        while (popularGenreTracks.size > 1500) popularGenreTracks.remove(popularGenreTracks.keys.first())
+                        add(page.songs)
+                        popularMore = page.continuation?.takeIf { it !in popularTokens }
+                    } else popularMore = null
+                }
+            }
+            selected += pick()
+            if (selected.size >= limit || remaining() < 1200L) return selected
+            val next = continuation
+            if (next != null && next !in visited && remaining() > 5000L) {
+                val page = request(4000L) { YtMusicRepository.radioMore(next, false, preferAudio).getOrNull() }
+                if (page != null) {
+                    visited.add(next); add(page.songs)
+                    page.songs.forEach { originalRadio[it.videoId] = it }
+                    while (originalRadio.size > 500) originalRadio.remove(originalRadio.keys.first())
+                    continuation = page.continuation?.takeIf { it !in visited }
+                }
+            } else if (popularMore == null && popularPlaylists.isEmpty()) return selected
+        }
+        return selected
+    }
+
     suspend fun tracks(existing: List<Song>, limit: Int, audioPolicy: SmartRadioAudioPolicy): List<Song> {
         if (limit <= 0) return emptyList()
+        if (mode == SmartRadioMode.POPULAR) return popularTracks(existing, limit, audioPolicy)
         val deadline = SystemClock.elapsedRealtime() + if (mode.isMood) 12_000L else 35_000L
         fun remaining() = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
         suspend fun <T> request(maxMs: Long = 4000L, block: suspend () -> T): T? {

@@ -7,3 +7,6 @@ Indexed recording matching, background ranking, short mood request budget and vi
 
 ## Studio Audio Priority
 Independent persisted settings for studio preference, music videos, live editions and remixes. Applied to personal radio initial batches and subsequent recommendations across modes. Exact recording match required for video conversion; bounded requests; metadata classification is best-effort. No changes to the current track or manual queue; reselect filter to rebuild upcoming automatic suggestions. Party retains upstream behavior.
+
+## Popular quality patch
+Dedicated bounded Populares pipeline. Uses original-radio evidence, original artist's explicit genre hints and genre-hit playlist titles; validates playlist overlap before admission. If no genre evidence, conservatively uses seed artist's top songs only. Audio pairs requested up front; counts playable results, expands short batches and retains existing settings. Genre and popularity are metadata estimates, not verified acoustic labels or global charts.

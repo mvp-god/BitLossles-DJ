@@ -1357,7 +1357,7 @@ object InnertubeParser {
     data class RadioPage(val songs: List<Song>, val continuation: String?, val filters: List<RadioFilter>)
 
     /** Only consume filter endpoints and continuation tokens actually returned by the radio panel. */
-    fun parseRadioPage(root: JsonElement, preferVideo: Boolean = false): RadioPage {
+    fun parseRadioPage(root: JsonElement, preferVideo: Boolean = false, preferAudio: Boolean = false): RadioPage {
         val panel = collectRenderers(root, "playlistPanelRenderer").firstOrNull()
             ?: collectRenderers(root, "playlistPanelContinuation").firstOrNull()
             ?: collectRenderers(root, "appendContinuationItemsAction").firstOrNull()
@@ -1368,7 +1368,7 @@ object InnertubeParser {
             val params = endpoint.s("params")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             if (label.isBlank()) null else RadioFilter(label, endpoint.s("playlistId"), endpoint.s("videoId"), params)
         }
-        return RadioPage(parseWatchQueue(panel ?: root, preferVideo = preferVideo),
+        return RadioPage(parseWatchQueue(panel ?: root, preferAudio = preferAudio, preferVideo = preferVideo),
             panel?.let(::continuationToken), chips)
     }
 
