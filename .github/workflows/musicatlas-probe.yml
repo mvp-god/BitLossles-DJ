@@ -1,0 +1,94 @@
+name: MusicAtlas live probe
+on:
+  push:
+    branches: [feature/musicatlas-probe]
+    paths: ['.github/workflows/musicatlas-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Test documented public MusicAtlas MCP
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, time, urllib.request, urllib.error
+          url = "https://mcp.musicatlas.ai/mcp"
+          headers = {"Content-Type":"application/json","Accept":"application/json, text/event-stream","User-Agent":"BitChord-DJ-MusicAtlas-Probe/1.0"}
+          report = {"seeds": [], "transport": "public MCP", "note": "No REST credentials used; no playback or personal listening history."}
+          def rpc(message):
+              start = time.monotonic()
+              req = urllib.request.Request(url, data=json.dumps(message).encode(), headers=headers, method="POST")
+              with urllib.request.urlopen(req, timeout=35) as r:
+                  session = r.headers.get("Mcp-Session-Id")
+                  if session:
+                      headers["Mcp-Session-Id"] = session
+                  if r.status == 202 or r.status == 204:
+                      return {}
+                  if "text/event-stream" in r.headers.get("Content-Type",""):
+                      for line in r:
+                          if line.startswith(b"data:"):
+                              payload = json.loads(line[5:].strip())
+                              if payload.get("id") == message.get("id") and ("result" in payload or "error" in payload):
+                                  result = payload
+                                  break
+                      else:
+                          raise ValueError("No matching JSON-RPC response")
+                  else:
+                      raw = r.read(2_000_001)
+                      if len(raw) > 2_000_000:
+                          raise ValueError("Response too large")
+                      result = json.loads(raw)
+              if "error" in result:
+                  raise ValueError(str(result["error"]))
+              return {"ms": round((time.monotonic()-start)*1000), "result": result.get("result")}
+          try:
+              init = rpc({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"BitChord-DJ-probe","version":"1.0"}}})
+              headers["MCP-Protocol-Version"] = init["result"]["protocolVersion"]
+              rpc({"jsonrpc":"2.0","method":"notifications/initialized"})
+              listed = rpc({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})
+              tools = listed["result"]["tools"]
+              report["tool_schemas"] = [{"name":t["name"],"inputSchema":t.get("inputSchema",{})} for t in tools]
+              tool = next(t for t in tools if t["name"] == "find_similar_tracks")
+              props = tool["inputSchema"].get("properties",{})
+              artist_key = next((k for k in ("artist","artist_name","artistName") if k in props),None)
+              track_key = next((k for k in ("track","title","track_name","track_title","trackName") if k in props),None)
+              if not artist_key or not track_key:
+                  raise ValueError("Unexpected input schema; inspect tool_schemas")
+              for i,(artist,title) in enumerate([("Chapa C","Llorarás Por Mi"),("Cutting Crew","(I Just) Died In Your Arms"),("Romeo Santos","Hilito")],3):
+                  entry = {"artist":artist,"title":title}
+                  try:
+                      args = {artist_key:artist,track_key:title}
+                      if "limit" in props:
+                          args["limit"] = min(20,props["limit"].get("maximum",20))
+                      response = rpc({"jsonrpc":"2.0","id":i,"method":"tools/call","params":{"name":tool["name"],"arguments":args}})
+                      entry.update(response)
+                  except urllib.error.HTTPError as e:
+                      entry["http_error"] = e.code
+                      report["seeds"].append(entry)
+                      if e.code == 429:
+                          break
+                      continue
+                  except Exception as e:
+                      entry["error"] = str(e)
+                  report["seeds"].append(entry)
+                  time.sleep(2)
+          except Exception as e:
+              report["error"] = str(e)
+          finally:
+              with open("musicatlas-report.json","w",encoding="utf-8") as f:
+                  json.dump(report,f,ensure_ascii=False,indent=2)
+              print("MUSICATLAS_REPORT " + json.dumps(report,ensure_ascii=False))
+          if report.get("error") or len(report["seeds"]) != 3 or any("error" in s or "http_error" in s or not s.get("result") or s["result"].get("isError") for s in report["seeds"]):
+              raise SystemExit(1)
+          PY
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: musicatlas-live-report
+          path: musicatlas-report.json
+          if-no-files-found: warn
