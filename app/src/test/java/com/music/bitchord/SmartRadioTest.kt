@@ -28,6 +28,22 @@ class SmartRadioTest {
         assertTrue(SmartRadioRanker.matches(SmartRadioMode.SAD,"Melancólicas"))
         assertFalse(SmartRadioRanker.matches(SmartRadioMode.PARTY,"Rock Party"))
     }
+    @Test fun matchesAudioVideoAndArtistCredits() {
+        val audio = s("audio", "A & B", "Tema")
+        val video = s("video", "B, A", "Tema (Official Video)")
+        val other = s("other", "C", "Tema")
+        val result = SmartRadioRanker.select(SmartRadioMode.SAD, seed, emptyList(),
+            listOf(video, other), emptyList(), emptySet(), emptySet(), emptyList(), 20,
+            moodEvidence = listOf(audio))
+        assertEquals(listOf(video), result)
+    }
+    @Test fun largeMoodIndexRetainsOnlyMatchingCandidates() {
+        val candidates = (0 until 1000).map { s("candidate$it", "artist$it", "song$it") }
+        val mood = (0 until 4000).map { s("mood$it", "artist$it", "song$it") }
+        val result = SmartRadioRanker.select(SmartRadioMode.SAD, seed, candidates.take(10),
+            candidates, emptyList(), emptySet(), emptySet(), emptyList(), 20, moodEvidence = mood)
+        assertEquals(candidates.drop(10).take(20), result)
+    }
     @Test fun pendingTargetIsBounded() {
         assertEquals(20,SmartRadioRanker.target(4,false))
         assertEquals(40,SmartRadioRanker.target(20,true))

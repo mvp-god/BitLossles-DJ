@@ -7,7 +7,9 @@ import com.music.bitchord.data.model.SmartRadioMode
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.stats.ListeningStats
 import com.music.bitchord.data.stats.ReplayPeriod
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import android.os.SystemClock
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** A station has an immutable seed. Cache and continuation belong to this one filter only. */
@@ -23,6 +25,7 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode) {
     private var evidenceReady = false
     private val moodPages = ArrayDeque<String>()
     private var moodContinuation: String? = null
+    private val moodVisited = HashSet<String>()
     private val artistIds = HashSet<String>()
     private val used = LinkedHashMap<String, Song>()
 
@@ -39,13 +42,19 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode) {
 
     suspend fun tracks(existing: List<Song>, limit: Int): List<Song> {
         if (limit <= 0) return emptyList()
+        val deadline = SystemClock.elapsedRealtime() + if (mode.isMood) 12_000L else 35_000L
+        fun remaining() = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        suspend fun <T> request(maxMs: Long = 4000L, block: suspend () -> T): T? {
+            val budget = minOf(maxMs, remaining())
+            return if (budget > 0) withTimeoutOrNull(budget) { block() } else null
+        }
         if (!initialized) {
-            val id = youtubeSeedFor(seed) ?: return emptyList()
+            val id = request { youtubeSeedFor(seed) } ?: return emptyList()
             video = seed.isVideo && id == seed.videoId && !MusicOnlyPlayback.isActive()
-            val page = YtMusicRepository.radioPage(id, video).getOrThrow()
+            val page = request(6000L) { YtMusicRepository.radioPage(id, video).getOrThrow() } ?: return emptyList()
             val chip = page.filters.firstOrNull { SmartRadioRanker.matches(mode, it.label) }
             val chosen = if (chip != null && mode != SmartRadioMode.ALL) {
-                YtMusicRepository.radioFilteredPage(id, chip, video).getOrNull()?.takeIf { it.songs.isNotEmpty() }
+                request { YtMusicRepository.radioFilteredPage(id, chip, video).getOrNull() }?.takeIf { it.songs.isNotEmpty() }
             } else null
             filtered = chosen != null
             val initial = chosen ?: page
@@ -63,14 +72,18 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode) {
             evidenceReady = true
         }
         if (!filtered && mode.isMood && !evidenceReady) {
-            val categories = YtMusicRepository.moodAndGenres().getOrThrow().flatMap { it.items }
-                .filter { SmartRadioRanker.matches(mode, it.title) }
-            val playlists = categories.take(2).flatMap { category ->
-                YtMusicRepository.moodGenreShelves(category.browseId, category.params).getOrThrow()
-                    .flatMap { it.items }.mapNotNull { it.browseId }.filter { it.startsWith("VL") }
-            }.distinct().take(12)
-            moodPages.addAll(playlists)
-            evidenceReady = true
+            val categories = request { YtMusicRepository.moodAndGenres().getOrThrow() }
+                ?.flatMap { it.items }?.filter { SmartRadioRanker.matches(mode, it.title) }
+                ?: return emptyList()
+            var complete = true
+            val playlists = mutableListOf<String>()
+            for (category in categories.take(2)) {
+                val shelves = request { YtMusicRepository.moodGenreShelves(category.browseId, category.params).getOrThrow() }
+                if (shelves == null) { complete = false; break }
+                playlists += shelves.flatMap { it.items }.mapNotNull { it.browseId }.filter { it.startsWith("VL") }
+            }
+            moodPages.addAll(playlists.distinct().filterNot { it in moodPages || "browse:$it" in moodVisited }.take(12))
+            evidenceReady = complete
         }
         suspend fun addEvidence() {
             if (filtered) return
@@ -78,37 +91,59 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode) {
                 val ids = (listOfNotNull(seed.artistId) + candidates.values.mapNotNull { it.artistId })
                     .distinct().filterNot { it in artistIds }.take(3)
                 for (id in ids) {
-                    val result = withTimeoutOrNull(4000L) { YtMusicRepository.artistLanding(id).getOrNull() } ?: continue
+                    val result = request { YtMusicRepository.artistLanding(id).getOrNull() } ?: continue
                     artistIds.add(id)
                     evidence = (evidence + result.songs.take(10)).distinctBy { it.videoId }.takeLast(2000)
                 }
             } else if (mode.isMood) {
-                repeat(3) {
+                repeat(2) {
+                    if (remaining() <= 0L) return
                     val token = moodContinuation
                     val browse = if (token == null) moodPages.firstOrNull() else null
                     if (token == null && browse == null) return
-                    val page = withTimeoutOrNull(4000L) {
+                    val key = if (token != null) "token:$token" else "browse:$browse"
+                    if (key in moodVisited) {
+                        if (browse != null) moodPages.removeFirst()
+                        else moodContinuation = null
+                        return@repeat
+                    }
+                    val page = request {
                         if (token != null) YtMusicRepository.moreSongs(token).getOrNull()
                         else YtMusicRepository.browseSongs(browse!!).getOrNull()
                     } ?: return
+                    moodVisited.add(key)
                     if (browse != null) moodPages.removeFirst()
                     evidence = (evidence + page.songs).distinctBy { it.videoId }.takeLast(4000)
-                    moodContinuation = page.continuation?.takeIf { it != token }
+                    moodContinuation = page.continuation?.takeIf { "token:$it" !in moodVisited }
                 }
             }
         }
-        fun pick() = SmartRadioRanker.select(mode, seed, existing + used.values, candidates.values.toList(), known,
-            ratings.filterValues { it == LikeStatus.LIKE }.keys, ratings.filterValues { it == LikeStatus.DISLIKE }.keys,
-            evidence, limit, video, moodEvidence = evidence, serverFiltered = filtered)
+        suspend fun pick(): List<Song> {
+            // Capture immutable inputs on the service thread. Only pure ranking
+            // runs on Default; no player or mutable station state is accessed there.
+            val protectedSnapshot = existing + used.values
+            val candidateSnapshot = candidates.values.toList()
+            val knownSnapshot = known
+            val evidenceSnapshot = evidence
+            val preferVideo = video
+            val serverFiltered = filtered
+            val liked = ratings.filterValues { it == LikeStatus.LIKE }.keys
+            val disliked = ratings.filterValues { it == LikeStatus.DISLIKE }.keys
+            return withContext(Dispatchers.Default) {
+                SmartRadioRanker.select(mode, seed, protectedSnapshot, candidateSnapshot, knownSnapshot,
+                    liked, disliked, evidenceSnapshot, limit, preferVideo,
+                    moodEvidence = evidenceSnapshot, serverFiltered = serverFiltered)
+            }
+        }
         var result = pick()
-        repeat(4) {
-            if (result.size >= limit) return result
+        repeat(if (mode.isMood) 2 else 4) {
+            if (result.size >= limit || remaining() <= 0L) return result
             addEvidence()
             result = pick()
             if (result.size >= limit) return result
             val token = continuation
             if (token != null && token !in visited) {
-                val page = withTimeoutOrNull(6000L) { YtMusicRepository.radioMore(token, video).getOrNull() }
+                val page = request(6000L) { YtMusicRepository.radioMore(token, video).getOrNull() }
                 if (page != null) {
                     visited.add(token)
                     add(page.songs)
