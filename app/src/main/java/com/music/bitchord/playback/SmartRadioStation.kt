@@ -68,7 +68,7 @@ internal class SmartRadioFamily(seed:Song) {
         if(songs.isEmpty()) return
         val k=PreviewKey(mode,category,policy)
         val combined=ArrayList<Song>()
-        for(song in songs+preview(mode,category,policy)) {
+        for(song in preview(mode,category,policy)+songs) {
             if(combined.none { QueueBuilder.isSameRecording(it,song) }) combined.add(song)
             if(combined.size>=60) break
         }
@@ -152,9 +152,16 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
             // still return its accepted rows rather than being cancelled wholesale.
             val n=async { safe { nativeTracks(protected, if(quickStart) 18 else maxOf(32,limit),audioPolicy,
                 if(quickStart) 9000L else 16000L,quickStart) } }
-            val a=async { safe { soundalike.tracks(
-                if(nativeFilter!=null) "all" else categoryId, if(nativeFilter!=null) SmartRadioMode.ALL else mode,
-                protected,disliked,if(quickStart) 10 else maxOf(20,limit),audioPolicy,quickStart,current) } }
+            val a=async { safe {
+                val soundCategory=if(nativeFilter!=null) "all" else categoryId
+                val cached=if(quickStart) soundalike.cachedTracks(soundCategory,protected,disliked,audioPolicy,24) else emptyList()
+                // Explicit native categories require their own server rows.
+                // Use cached Soundalike corroboration without waiting for a
+                // redundant request; full refills still query both sources.
+                if(quickStart && (nativeFilter!=null || cached.size>=6)) cached
+                else soundalike.tracks(soundCategory,if(nativeFilter!=null) SmartRadioMode.ALL else mode,
+                    protected,disliked,if(quickStart) 10 else maxOf(20,limit),audioPolicy,quickStart,current)
+            } }
             n.await() to a.await()
         }
         hybridLabel = when {

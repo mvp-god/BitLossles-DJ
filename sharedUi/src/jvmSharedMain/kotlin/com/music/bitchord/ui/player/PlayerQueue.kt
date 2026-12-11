@@ -407,7 +407,7 @@ internal fun InlineQueue(
     val latestRadioCategory by rememberUpdatedState(smartRadioSelectedCategory)
     val latestRadioCanLoad by rememberUpdatedState(gesturesEnabled && !controlsLocked &&
         autoplayEnabled && !smartRadioBusy && !selectionState.active &&
-        tracks.autoplay.size < com.music.bitchord.playback.SmartRadioRanker.MAX_PENDING)
+        tracks.autoplay.size < 30)
     LaunchedEffect(listState) {
         var requested = false
         snapshotFlow {

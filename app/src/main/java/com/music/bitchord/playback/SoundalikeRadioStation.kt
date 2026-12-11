@@ -174,6 +174,22 @@ internal class SoundalikeRadioStation(private val seed:Song) {
     private val evidence=HashMap<String,MutableSet<String>>()
     private fun identity(song:Song)=SoundalikeRules.key(song.artist)+"|"+SoundalikeRules.key(song.title)
 
+    fun cachedTracks(category:String,existing:List<Song>,disliked:Set<String>,
+        policy:SmartRadioAudioPolicy,limit:Int):List<Song> {
+        val ranked=SoundalikeRules.rank(main.orEmpty(),listeners.orEmpty(),category)
+        val out=mutableListOf<Song>()
+        for(track in ranked) {
+            val song=resolved[track.id] ?: continue
+            if(song.videoId in disliked || com.music.bitchord.data.RadioPreferenceMemory.blocked(song) ||
+                !policy.acceptsEdition(song) || !SoundalikeRules.allowed(seed,track,policy) ||
+                (existing+seed).any { QueueBuilder.isSameRecording(it,song) } ||
+                out.any { QueueBuilder.isSameRecording(it,song) }) continue
+            out.add(song)
+            if(out.size>=limit) break
+        }
+        return out
+    }
+
     fun noteQueued(songs:List<Song>) {
         // Only songs actually accepted by the player become expansion anchors.
         for(song in songs) queuedAnchors[identity(song)]=song

@@ -23,7 +23,7 @@ internal fun SmartRadioAudioSettings() {
     val syncMessage by memory.message.collectAsState()
     SettingsGroup(header = "Motor de recomendaciones",
         footer = "Motor unificado experimental. Al activarlo, se envían título y artista a Soundalike y MusicBrainz para recomendaciones y metadatos, sin credenciales ni valoraciones. Desactivado conserva la radio nativa. Selecciona Todo para aplicar.") {
-        RadioAudioToggle("Triple Intelligence 6.2",
+        RadioAudioToggle("Triple Intelligence 6.3",
             "YouTube Music + Soundalike + filtro BitChord. Una sola cola coordinada.",
             policy.externalEngine) { update(policy.copy(externalEngine = it)) }
         Text(if (policy.externalEngine) "Fuentes: YouTube Music + Soundalike · BitChord Intelligence" else "Radio nativa · servicio externo no autorizado",
@@ -62,7 +62,7 @@ internal fun SmartRadioAudioSettings() {
             policy.allowRemixes) { update(policy.copy(allowRemixes = it)) }
     }
     SettingsGroup(header = "Configuración recomendada") {
-        Text("Todo fusiona ambos motores; Similares prioriza afinidad; Conocidas combina relevancia nativa y oyentes; Por descubrir excluye el historial local. Las categorías reutilizan resultados de la misma estación y muestran un primer lote mientras se completa la cola. Los filtros de ambiente y populares aparecen solo si YouTube Music los ofrece. AutoPlay repone la cola mientras existan coincidencias válidas.",
+        Text("Todo fusiona ambos motores; Similares prioriza afinidad; Conocidas combina relevancia nativa y oyentes; Por descubrir excluye el historial local. Cada categoría conserva su cola pendiente y la recupera al regresar. Conocidas exige evidencia de familiaridad; Populares exige el filtro nativo. Se reutilizan resultados locales para responder más rápido. Los filtros de ambiente y populares aparecen solo si YouTube Music los ofrece. AutoPlay repone la cola mientras existan coincidencias válidas.",
             modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         TextButton(onClick = { update(SmartRadioAudioPolicy()) }, modifier = Modifier.fillMaxWidth()) {
             Text("Restablecer preferencias", color = MaterialTheme.colorScheme.onSurface)

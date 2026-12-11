@@ -29,6 +29,21 @@ class HybridIntelligenceTest {
         assertFalse(HybridRadioIntelligence.admits(unknown,true,false,false,rootedNative=true))
         assertFalse(HybridRadioIntelligence.admits(conflict,false,true,true,rootedNative=true,sharedArtist=true))
     }
+    @Test fun knownCannotSilentlyReuseGeneralRadio() {
+        assertFalse(HybridRadioIntelligence.categoryEligible("sa-known",false,false,true,false))
+        assertTrue(HybridRadioIntelligence.categoryEligible("sa-known",false,false,true,true))
+        assertTrue(HybridRadioIntelligence.categoryEligible("sa-known",false,true,true,false))
+        assertFalse(HybridRadioIntelligence.categoryEligible("native-1-0",true,false,true,true))
+        assertTrue(HybridRadioIntelligence.categoryEligible("native-1-0",true,true,true,false))
+    }
+    @Test fun restoresPendingInOriginalOrderExcludingPlayedAndDisliked() {
+        val a=com.music.bitchord.data.model.Song("a","A","Artist",null)
+        val b=a.copy(videoId="b",title="B")
+        val c=a.copy(videoId="c",title="C")
+        val d=a.copy(videoId="d",title="D")
+        val rows=com.music.bitchord.playback.RadioCategoryQueue.restore(listOf(a,b,c,d,c),listOf(b),10) { it.videoId!="d" }
+        assertEquals(listOf(a,c),rows)
+    }
     @Test fun neutralTombstoneWinsOverStaleDislike() {
         val old=RadioPreferenceMemory.Entry("k","v",LikeStatus.DISLIKE,1,"a")
         val newer=old.copy(status=LikeStatus.INDIFFERENT,time=2,origin="b")

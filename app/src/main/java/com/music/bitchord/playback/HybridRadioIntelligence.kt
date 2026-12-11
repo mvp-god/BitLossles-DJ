@@ -24,6 +24,13 @@ internal object HybridRadioIntelligence {
             (!policy.strictGenre || verdict==RadioQualityRules.Verdict.MATCH)
     }
 
+    fun categoryEligible(category:String,nativeCategory:Boolean,nativeFiltered:Boolean,
+        nativeEvidence:Boolean,soundalikeEvidence:Boolean):Boolean = when {
+        nativeCategory -> nativeFiltered && nativeEvidence
+        category=="sa-known" -> soundalikeEvidence || (nativeFiltered && nativeEvidence)
+        else -> true
+    }
+
     suspend fun select(seed:Song,native:List<Song>,similar:List<Song>,existing:List<Song>,disliked:Set<String>,
         category:String,policy:SmartRadioAudioPolicy,limit:Int,nativeCategory:Boolean,quickStart:Boolean=false,
         nativeFiltered:Boolean=false):List<Song> {
@@ -49,7 +56,8 @@ internal object HybridRadioIntelligence {
             (r.n?.let { weights.first/(8+it) }?:0.0)+(r.s?.let { weights.second/(8+it) }?:0.0)+
             (if(r.n!=null && r.s!=null) .12 else 0.0)+
             (if(RadioPreferenceMemory.rating(r.song)==LikeStatus.LIKE) .025 else 0.0)
-        val ordered=rows.filter { !nativeCategory || it.n!=null }.sortedByDescending(::score)
+        val ordered=rows.filter { categoryEligible(category,nativeCategory,nativeFiltered,it.n!=null,it.s!=null) }
+            .sortedByDescending(::score)
         val nativeArtists=native.map { SoundalikeRules.key(it.artist) }.filter { it.isNotBlank() }.toSet()
         val similarArtists=similar.map { SoundalikeRules.key(it.artist) }.filter { it.isNotBlank() }.toSet()
         val sharedArtists=nativeArtists.intersect(similarArtists)
