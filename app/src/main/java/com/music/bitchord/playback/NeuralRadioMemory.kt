@@ -9,32 +9,41 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Local opt-in only. Stores model parameters and two hashed artist-context IDs per profile.
- * No Google history import, tokens, network access, or implicit upload.
- */
+/** Opt-in, local, bounded learning. v2 ledger is deliberately separate from v7.0 weights. */
 internal object NeuralRadioMemory {
     private var context:Context?=null
     private lateinit var prefs:SharedPreferences
-    private data class State(val model:AdaptiveRadioModel,var recent:Int=0,var previous:Int=0)
     private var loadedProfile:String?=null
-    private var loaded:State?=null
+    private var loaded:AdaptiveFeedbackLedger?=null
     val revision=MutableStateFlow(0L)
     @Synchronized fun install(c:Context) {
         context=c.applicationContext
-        prefs=c.getSharedPreferences("radio_neural_local_v1",Context.MODE_PRIVATE)
+        prefs=c.getSharedPreferences("radio_neural_local_v2",Context.MODE_PRIVATE)
+        loadedProfile=null
+        loaded=null
+        revision.value=revision.value+1
     }
     private fun key(profile:String)="model_$profile"
-    private fun state(profile:String):State {
+    private fun state(profile:String):AdaptiveFeedbackLedger {
         if(loadedProfile==profile) loaded?.let { return it }
-        val next=try {
+        val next=AdaptiveFeedbackLedger()
+        try {
             val raw=prefs.getString(key(profile),null)
-            if(raw==null) State(AdaptiveRadioModel()) else {
+            if(raw!=null) {
                 val json=JSONObject(raw)
-                val a=json.getJSONArray("weights")
-                val w=DoubleArray(a.length().coerceAtMost(AdaptiveRadioModel.SIZE)) { a.getDouble(it) }
-                State(AdaptiveRadioModel(w,json.optInt("count")),json.optInt("recent"),json.optInt("previous"))
+                val a=json.getJSONArray("events")
+                val events=ArrayList<AdaptiveEvidence>()
+                val start=(a.length()-AdaptiveFeedbackLedger.MAX_LISTENS-AdaptiveFeedbackLedger.MAX_RATINGS).coerceAtLeast(0)
+                for(i in start until a.length()) {
+                    val e=a.getJSONObject(i)
+                    val target=e.getDouble("target")
+                    if(target.isFinite() && target in 0.0..1.0)
+                        events.add(AdaptiveEvidence(e.getInt("artist"),e.getInt("track"),e.optInt("context"),
+                            e.optInt("previous"),target,e.optBoolean("explicit")))
+                }
+                next.restore(events,json.optInt("recent"),json.optInt("previous"))
             }
-        } catch(_:Exception) { State(AdaptiveRadioModel()) }
+        } catch(_:Exception) { next.restore(emptyList(),0,0) }
         loadedProfile=profile
         loaded=next
         return next
@@ -46,47 +55,47 @@ internal object NeuralRadioMemory {
         val policy=SmartRadioAudioPreferences.read(c)
         return policy.adaptiveLearning && policy.externalEngine
     }
-    private fun save(profile:String,s:State) {
+    private fun save(profile:String,s:AdaptiveFeedbackLedger) {
         val array=JSONArray()
-        s.model.exportWeights().forEach { array.put(it) }
-        prefs.edit().putString(key(profile),JSONObject().put("weights",array).put("count",s.model.observations)
+        s.events().forEach { e ->
+            array.put(JSONObject().put("artist",e.artist).put("track",e.track).put("context",e.context)
+                .put("previous",e.previous).put("target",e.target).put("explicit",e.explicit))
+        }
+        prefs.edit().putString(key(profile),JSONObject().put("events",array)
             .put("recent",s.recent).put("previous",s.previous).toString()).apply()
         revision.value=revision.value+1
     }
     @Synchronized fun qualifiedListen(song:Song,profile:String) {
         if(!allowed() || profile!=RadioPreferenceMemory.state.value.profile || song.artist.isBlank()) return
         val s=state(profile)
-        val a=artist(song)
-        // A qualified listen is weak positive feedback, not a guaranteed like.
-        s.model.train(AdaptiveRadioModel.features(a,track(song),s.recent,s.previous),0.72,0.45)
-        s.previous=s.recent
-        s.recent=a
+        s.listen(artist(song),track(song))
         save(profile,s)
     }
     @Synchronized fun feedback(song:Song,status:LikeStatus,profile:String) {
-        if(!allowed() || profile!=RadioPreferenceMemory.state.value.profile || song.artist.isBlank() ||
-            status==LikeStatus.INDIFFERENT) return
+        if(context==null || profile!=RadioPreferenceMemory.state.value.profile || song.artist.isBlank()) return
         val s=state(profile)
-        s.model.train(AdaptiveRadioModel.features(artist(song),track(song),s.recent,s.previous),
-            if(status==LikeStatus.LIKE) 1.0 else 0.0)
-        save(profile,s)
+        // When disabled, remove stale labels only; never learn new feedback.
+        val target=if(!allowed() || status==LikeStatus.INDIFFERENT) null
+            else if(status==LikeStatus.LIKE) 1.0 else 0.0
+        if(s.feedback(artist(song),track(song),target)) save(profile,s)
     }
-    internal class Snapshot(private val model:AdaptiveRadioModel,private val recent:Int,private val previous:Int) {
+    internal class Snapshot(private val model:AdaptiveFeedbackLedger.Snapshot) {
         fun adjustment(seed:Song,song:Song):Double {
-            if(model.observations<3) return 0.0
             val a=SoundalikeRules.key(seed.artist).hashCode()
             val b=SoundalikeRules.key(song.artist).hashCode()
             val t=(SoundalikeRules.key(song.artist)+"|"+SoundalikeRules.key(song.title)).hashCode()
-            // A bounded tie-breaker. Cannot confer category/genre eligibility.
-            return (model.score(AdaptiveRadioModel.features(b,t,a,if(a==recent) previous else recent))-0.5)*0.05
+            return model.adjustment(a,b,t)
         }
     }
     @Synchronized fun snapshot():Snapshot? {
         if(!allowed()) return null
-        val s=state(RadioPreferenceMemory.state.value.profile)
-        return Snapshot(s.model.copy(),s.recent,s.previous)
+        return Snapshot(state(RadioPreferenceMemory.state.value.profile).snapshot())
     }
-    @Synchronized fun count(profile:String)=if(context==null) 0 else state(profile).model.observations
+    fun cacheStamp():AdaptiveCacheStamp {
+        val p=RadioPreferenceMemory.state.value
+        return AdaptiveCacheStamp(p.profile,revision.value,p.entries)
+    }
+    @Synchronized fun count(profile:String)=if(context==null) 0 else state(profile).count
     @Synchronized fun reset(profile:String) {
         if(context==null || profile!=RadioPreferenceMemory.state.value.profile) return
         prefs.edit().remove(key(profile)).apply()
