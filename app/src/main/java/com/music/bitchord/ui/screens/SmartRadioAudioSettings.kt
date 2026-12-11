@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.music.bitchord.playback.SmartRadioAudioPolicy
+import com.music.bitchord.playback.RadioCoherence
 import com.music.bitchord.playback.SmartRadioAudioPreferences
 
 @Composable
@@ -20,8 +21,24 @@ internal fun SmartRadioAudioSettings() {
     }
     SettingsGroup(header = "Motor de recomendaciones",
         footer = "Las categorías y el orden provienen directamente de YouTube Music. No se requiere una clave API adicional.") {
-        Text("YouTube Music · Dynamic Radio 4.1", modifier = Modifier.padding(16.dp),
+        Text("YouTube Music · Dynamic Radio 4.3", modifier = Modifier.padding(16.dp),
             color = MaterialTheme.colorScheme.onSurface)
+    }
+    SettingsGroup(header = "Coherencia musical",
+        footer = "Equilibrado y Estricto consultan nombres de artistas y canciones en MusicBrainz, sin enviar tu historial ni necesitar una cuenta. Los géneros pueden faltar o ser imprecisos. Las categorías nativas no cambian; vuelve a elegir el filtro para aplicar las preferencias.") {
+        listOf(
+            Triple(RadioCoherence.ORIGINAL, "Original", "Conserva el orden y la selección de YouTube Music, con las preferencias de audio."),
+            Triple(RadioCoherence.BALANCED, "Equilibrado", "Descarta incompatibilidades respaldadas por metadatos; conserva canciones sin género verificable."),
+            Triple(RadioCoherence.STRICT, "Estricto", "Exige coincidencia de género verificable. Puede ofrecer menos canciones.")
+        ).forEach { (mode,title,detail) ->
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp, vertical=8.dp), verticalAlignment=Alignment.CenterVertically) {
+                RadioButton(selected=policy.coherence==mode,onClick={update(policy.copy(coherence=mode))})
+                Column(Modifier.weight(1f)) {
+                    Text(title,color=MaterialTheme.colorScheme.onSurface)
+                    Text(detail,color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
     }
     SettingsGroup(header = "Preferencias de audio",
         footer = "La preferencia general de música sin video se configura en las preferencias de contenido de BitChord. Aquí solo quedan los filtros de recomendaciones. No cambia la canción actual ni la cola manual.") {
@@ -32,7 +49,7 @@ internal fun SmartRadioAudioSettings() {
             "Incluye grabaciones identificadas como conciertos o directos.",
             policy.allowLive) { update(policy.copy(allowLive = it)) }
         RadioAudioToggle("Permitir remixes",
-            "Incluye mezclas alternativas identificadas en el título.",
+            "Incluye remixes, mezclas extendidas y versiones alternativas identificadas en el título.",
             policy.allowRemixes) { update(policy.copy(allowRemixes = it)) }
     }
     SettingsGroup(header = "Configuración recomendada") {

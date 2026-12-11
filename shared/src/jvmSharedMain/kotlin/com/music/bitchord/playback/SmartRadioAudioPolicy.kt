@@ -4,6 +4,8 @@ import com.music.bitchord.data.model.Song
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+enum class RadioCoherence { ORIGINAL, BALANCED, STRICT }
+
 /** Applies only to automatic recommendations, never to user-selected tracks. */
 data class SmartRadioAudioPolicy(
     val preferStudio: Boolean = true,
@@ -11,12 +13,15 @@ data class SmartRadioAudioPolicy(
     val allowLive: Boolean = false,
     val allowRemixes: Boolean = false,
     val externalEngine: Boolean = false,
+    val coherence: RadioCoherence = RadioCoherence.BALANCED,
 ) {
-    fun isVideo(song: Song): Boolean = song.isVideo || VIDEO.containsMatchIn(song.title)
+    fun isVideo(song: Song): Boolean = song.isVideo || VIDEO.containsMatchIn(song.title) ||
+        (song.albumId.isNullOrBlank() && BROADCASTER.containsMatchIn(song.artist) && song.title.contains(" | "))
     fun acceptsEdition(song: Song): Boolean =
         (allowLive || !LIVE.containsMatchIn(song.title)) &&
             (allowRemixes || !REMIX.containsMatchIn(song.title)) &&
-            !COVER.containsMatchIn(song.title)
+            !COVER.containsMatchIn(song.title) && !COVER_CREDIT.containsMatchIn(song.artist) &&
+            !COVER.containsMatchIn(song.albumName.orEmpty())
 
     /** Candidates are already category-approved. Never search for unrelated songs.
      * The resolver may return the original on failure; strictly recheck its result.
@@ -63,7 +68,9 @@ data class SmartRadioAudioPolicy(
         const val MAX_LOOKUPS = 4
         private val VIDEO = Regex("""(?i)(?:\(|\[|\|| - )\s*(?:official (?:music )?video|video oficial|videoclip)\b""")
         private val LIVE = Regex("""(?i)(?:\(|\[|\|| - )\s*(?:live\b|en vivo\b|en directo\b|acoustic live\b)|\b(?:live at|live from|en vivo desde)\b""")
-        private val REMIX = Regex("""(?i)(?:\(|\[|\|| - )[^)\]|]*\b(?:remix|rework|mashup)\b|\b(?:remix|rework|mashup)\s*$""")
-        private val COVER = Regex("""(?i)(?:\(|\[|\|| - )[^)\]|]*\bcover\b|\bcover\s*$""")
+        private val REMIX = Regex("""(?i)(?:\(|\[|\|| - )[^)\]|]*\b(?:remix|rework|mashup|extended mix|video mix|club mix|dance mix|radio mix|new mix|nueva mezcla|mezcla extendida)\b|\b(?:remix|rework|mashup|extended mix|video mix|club mix|dance mix|radio mix|new mix|nueva mezcla|mezcla extendida)\s*$""")
+        private val BROADCASTER = Regex("""(?i)\b(?:BBC Music|radio station|television|TV channel)\b""")
+        private val COVER_CREDIT = Regex("""(?i)\b(?:tribute band|tribute to|karaoke|musical cast|cover band|cover version|(?:[0-9]{2}['’]?s\s+)?greatest hits)\b""")
+        private val COVER = Regex("""(?i)(?:\(|\[|\|| - )[^)\]|]*\b(?:cover|karaoke|tribute|tributo)\b|\b(?:cover|karaoke|tribute|tributo)\s*$""")
     }
 }

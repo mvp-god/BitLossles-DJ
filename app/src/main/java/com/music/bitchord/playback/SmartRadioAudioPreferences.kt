@@ -11,11 +11,12 @@ internal object SmartRadioAudioPreferences {
             allowLive = it.getBoolean("allowLive", false),
             allowRemixes = it.getBoolean("allowRemixes", false),
             externalEngine = false,
+            coherence = RadioCoherence.entries.firstOrNull { mode -> mode.name == it.getString("coherence", "BALANCED") } ?: RadioCoherence.BALANCED,
         )
     }
     fun save(context: Context, value: SmartRadioAudioPolicy) {
         prefs(context).edit().remove("preferStudio").remove("radio_v3_lastfm_opt_in").remove("externalEngine")
             .putBoolean("allowVideos", value.allowVideos).putBoolean("allowLive", value.allowLive)
-            .putBoolean("allowRemixes", value.allowRemixes).apply()
+            .putBoolean("allowRemixes", value.allowRemixes).putString("coherence", value.coherence.name).apply()
     }
 }

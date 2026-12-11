@@ -71,6 +71,12 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
     private val candidates = LinkedHashMap<String, Song>()
     private val visited = HashSet<String>()
     private var continuation: String? = null
+    private var bufferedPage: Pair<String, InnertubeParser.RadioPage>? = null
+    private var activeEndpoint: InnertubeParser.RadioFilter? = nativeFilter
+    private var nextRefreshAt = 0L
+    private var refreshesWithoutProgress = 0
+    var hasMoreWork = true
+        private set
     private var initialized = false
     private var video = false
     private var relatedFallback = false
@@ -82,6 +88,17 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
         songs.forEach { used[it.videoId] = it }
         // Keep a bounded recent record in addition to the live queue.
         while (used.size > 2000) used.remove(used.keys.first())
+    }
+
+    /** Warm only the next page of this category; do not consume its cursor. */
+    suspend fun prefetchNextPage(policy: SmartRadioAudioPolicy) = loadLock.withLock {
+        val token = continuation ?: return@withLock
+        if (token in visited || bufferedPage?.first == token) return@withLock
+        if (candidates.values.count { it.videoId !in used && it.videoId !in rejectedNative } > 24) return@withLock
+        val page = withTimeoutOrNull(5500L) {
+            YtMusicRepository.radioMore(token, video, policy.preferStudio || !policy.allowVideos).getOrNull()
+        } ?: return@withLock
+        bufferedPage = token to page
     }
 
     private fun add(songs: List<Song>) {
@@ -124,7 +141,7 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
                 val chip = page.filters.firstOrNull { SmartRadioRanker.matches(mode, it.label) }
                 when {
                     mode == SmartRadioMode.ALL -> page
-                    chip != null -> firstPage(chip)
+                    chip != null -> { activeEndpoint = chip; firstPage(chip) }
                     mode == SmartRadioMode.SIMILAR -> { relatedFallback = true; page }
                     else -> throw NativeRadioException("YouTube Music no ofrece el filtro ${mode.label} para esta canción.")
                 }
@@ -133,6 +150,7 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
             add(initial.songs)
             continuation = initial.continuation
             initialized = true
+            nextRefreshAt = SystemClock.elapsedRealtime() + 120_000L
         }
         val ratings = LikeState.overrides.value
         val disliked = ratings.filterValues { it == LikeStatus.DISLIKE }.keys
@@ -142,21 +160,42 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
         var pages = 0
         var deferredVideos = 0
         var continuationFailed = false
+        var unknown = 0
+        var incompatible = 0
+        var artistBudget = 3
+        var recordingBudget = 2
+        var refreshAttempted = false
         val examined = HashSet<String>()
         while (selected.size < limit && remaining() > 0) {
             val snapshot = candidates.values.filter { it.videoId !in examined && it.videoId !in rejectedNative }
             val eligible = withContext(Dispatchers.Default) {
                 NativeRadioRules.ordered(snapshot, protected + selected, disliked, audioPolicy)
             }
+            if (audioPolicy.coherence != RadioCoherence.ORIGINAL && eligible.isNotEmpty()) {
+                val batch = listOf(seed) + eligible.take(30)
+                // At most three artist and two recording batches per load. Keep the playback deadline.
+                repeat(minOf(artistBudget, (batch.size + 9) / 10)) {
+                    if (remaining() > 6000L) {
+                        artistBudget--
+                        request(4500L) { NativeRadioMetadata.artists(batch) }
+                    }
+                }
+                if (recordingBudget > 0 && remaining() > 9000L) {
+                    recordingBudget--
+                    request(4500L) { NativeRadioMetadata.recordings(batch) }
+                }
+            }
             for (original in eligible) {
                 if (selected.size >= limit || remaining() <= 0) break
                 examined.add(original.videoId)
+                val decision = NativeRadioMetadata.decision(seed, original, categoryLabel, audioPolicy.coherence)
+                if (!decision.accept) { incompatible++; continue }
                 var song = original
                 if (audioPolicy.isVideo(song) && (audioPolicy.preferStudio || !audioPolicy.allowVideos)) {
                     val cached = YtMusicRepository.cachedAudioVersion(song.videoId)
                     val audio = cached ?: if (conversions < 6) {
                         conversions++
-                        request(1600L) { YtMusicRepository.resolveAudio(song) }
+                        request(1600L) { YtMusicRepository.resolveAudio(if (song.isVideo) song else song.copy(isVideo = true)) }
                     } else null
                     if (audio != null && !audioPolicy.isVideo(audio) && audioPolicy.acceptsEdition(audio) &&
                         QueueBuilder.isSameRecording(song, audio)) song = audio
@@ -171,19 +210,47 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
                 val duplicate = withContext(Dispatchers.Default) {
                     (protected + selected).any { QueueBuilder.isSameRecording(it, song) }
                 }
-                if (!duplicate) selected.add(song)
+                if (!duplicate) {
+                    if (decision.unknown) unknown++
+                    selected.add(song)
+                }
             }
             if (selected.size >= limit || remaining() <= 0) break
-            val token = continuation ?: break
+            val token = continuation
+            if (token == null) {
+                // An exhausted server cursor is not infinite. Refresh only this exact filter,
+                // with a cooldown and at most two consecutive refreshes without progress.
+                val now = SystemClock.elapsedRealtime()
+                val id = nativeSeedId
+                if (refreshAttempted || selected.isNotEmpty() || used.isEmpty() || id == null ||
+                    now < nextRefreshAt || refreshesWithoutProgress >= 2 || remaining() < 7000L) break
+                refreshAttempted = true
+                refreshesWithoutProgress++
+                nextRefreshAt = now + 120_000L
+                val endpoint = activeEndpoint
+                val renewed = request(6500L) {
+                    val audio = audioPolicy.preferStudio || !audioPolicy.allowVideos
+                    if (endpoint == null) YtMusicRepository.classicRadioPage(id, video, audio).getOrNull()
+                    else YtMusicRepository.radioFilteredPage(id, endpoint, video, audio).getOrNull()
+                } ?: break
+                visited.clear()
+                bufferedPage = null
+                continuation = renewed.continuation
+                add(renewed.songs)
+                continue
+            }
             if (token in visited || pages++ >= 7) break
-            val page = request(6000L) {
+            val page = bufferedPage?.takeIf { it.first == token }?.second ?: request(6000L) {
                 YtMusicRepository.radioMore(token, video, audioPolicy.preferStudio || !audioPolicy.allowVideos).getOrNull()
             }
+            bufferedPage = null
             if (page == null) { continuationFailed = true; break }
             visited.add(token)
             add(page.songs)
             continuation = page.continuation?.takeIf { it !in visited }
         }
+        if (selected.isNotEmpty()) refreshesWithoutProgress = 0
+        hasMoreWork = continuation != null || deferredVideos > 0 || continuationFailed || remaining() <= 0
         batchStatus = when {
             selected.size >= limit -> ""
             continuationFailed -> "No se pudo cargar otra página del servidor; puedes reintentar."
@@ -192,6 +259,11 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
             continuation == null -> "Sin más resultados nativos que cumplan las preferencias."
             else -> "Resultados parciales; puedes cargar más."
         }
+        val qualityStatus = buildList {
+            if (incompatible > 0) add("$incompatible descartadas por coherencia")
+            if (unknown > 0) add("$unknown sin género confirmado")
+        }.joinToString(" · ")
+        if (qualityStatus.isNotBlank()) batchStatus = listOf(batchStatus,qualityStatus).filter { it.isNotBlank() }.joinToString(" · ")
         return selected
     }
 }

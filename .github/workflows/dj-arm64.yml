@@ -10,6 +10,7 @@ on:
       - feature/native-radio-v3
       - feature/dynamic-radio-v4
       - feature/dynamic-radio-v4-1
+      - feature/dynamic-radio-v4-3
   workflow_dispatch:
 
 permissions:

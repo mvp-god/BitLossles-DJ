@@ -3543,6 +3543,7 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun startBoundedContext(args: Bundle) {
         smartRadioGeneration++
+        smartPrefetchJob?.cancel(); smartPrefetchJob = null
         smartStation = null
         smartAppliedAudioPolicy = null
         SmartRadioSession.busy.value = false
@@ -3866,10 +3867,24 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private var smartRadioGeneration = 0L
+    private var smartPrefetchJob: Job? = null
 
     private var smartStation: SmartRadioStation? = null
     private var smartPendingTarget = SmartRadioRanker.TARGET
     private var smartAppliedAudioPolicy: SmartRadioAudioPolicy? = null
+    private fun scheduleNativeRadioPrefetch(station: SmartRadioStation) {
+        if (smartStation !== station || smartPrefetchJob?.isActive == true ||
+            player?.playWhenReady != true || !AppSettings.autoplay.value || ListenTogether.state.value.inParty) return
+        val generation = smartRadioGeneration
+        val policy = smartAppliedAudioPolicy ?: SmartRadioAudioPreferences.read(this)
+        smartPrefetchJob = scope.launch {
+            if (generation != smartRadioGeneration || smartStation !== station) return@launch
+            try { station.prefetchNextPage(policy) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { /* A failed prefetch is retried by the normal load. */ }
+        }
+    }
+
     private fun autoTarget(party: ListenTogether.State): Int =
         if (!party.inParty) smartPendingTarget else MAX_QUEUED_AUTOPLAY
 
@@ -3915,6 +3930,7 @@ class PlaybackService : MediaLibraryService() {
             return false
         }
         val generation = ++smartRadioGeneration
+        smartPrefetchJob?.cancel(); smartPrefetchJob = null
         SmartRadioSession.busy.value = true
         SmartRadioSession.message.value = "Cargando ${station.categoryLabel}… Se conserva la cola actual hasta recibir resultados."
         autoplayLoadJob?.cancel()
@@ -3979,7 +3995,10 @@ class PlaybackService : MediaLibraryService() {
         } finally {
             if (generation == smartRadioGeneration) {
                 SmartRadioSession.busy.value = false
-                if (autoplaySeed == null && smartStation === station) loadAutoplayForCurrentTrack()
+                if (smartStation === station) {
+                    if (autoplaySeed == null) loadAutoplayForCurrentTrack()
+                    else scheduleNativeRadioPrefetch(station)
+                }
             }
         }
     }
@@ -4005,6 +4024,7 @@ class PlaybackService : MediaLibraryService() {
             autoplayLoadJob?.cancel()
             autoplayLoadJob = null
             autoplaySeed = null
+            smartPrefetchJob?.cancel(); smartPrefetchJob = null
             dropAutoplayTracksFromQueue()
             // Switching AutoPlay off is the listener saying they don't want
             // those tracks; leaving a stash behind would put them back the next
@@ -4060,6 +4080,7 @@ class PlaybackService : MediaLibraryService() {
         autoplayLoadJob = scope.launch {
             var remaining = needed.coerceAtLeast(1)
             var emptyRefreshesRemaining = MAX_AUTOPLAY_EMPTY_REFRESHES
+            var nativeRetries = 2
             // Which song seeds the radio: this one first, then — when its radio
             // has nothing new left — the songs before it, one further back each
             // time, as the web player's watchdog does.
@@ -4093,7 +4114,9 @@ class PlaybackService : MediaLibraryService() {
                     loadAutoplayTracks(existing, seedSong, remaining,
                         audioPolicy = if (activeParty.inParty) null else SmartRadioAudioPreferences.read(this@PlaybackService))
                 } else {
-                    try { Result.success(withTimeoutOrNull(45_000L) { smartRadioTracks(existing, station, remaining) }.orEmpty()) }
+                    try { Result.success(withTimeoutOrNull(45_000L) {
+                        smartRadioTracks(existing, station, remaining, smartAppliedAudioPolicy ?: SmartRadioAudioPreferences.read(this@PlaybackService))
+                    }.orEmpty()) }
                     catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (e: Exception) { Result.failure(e) }
                 }
@@ -4120,6 +4143,7 @@ class PlaybackService : MediaLibraryService() {
                     SmartRadioSession.message.value = result.exceptionOrNull()?.let {
                         if (it is NativeRadioException) it.userMessage else "No se pudieron cargar las categorías."
                     } ?: "$queuedAutoplay recomendaciones · ${station.categoryLabel} · ${station.sourceLabel()}"
+                    scheduleNativeRadioPrefetch(station)
                     return@launch
                 }
                 if (resolved.isNotEmpty()) {
@@ -4164,6 +4188,18 @@ class PlaybackService : MediaLibraryService() {
                         }
                     }
                     if (AppSettings.dontRepeatSuggestions.value) sessionSongHistory += resolved
+                    if (station != null && !latestParty.inParty) {
+                        val ahead = (latestPlayer.currentMediaItemIndex + 1 until latestPlayer.mediaItemCount)
+                            .count { latestPlayer.getMediaItemAt(it).fromAutoplay }
+                        val target = autoTarget(latestParty)
+                        if (ahead < minOf(8, target) && station.hasMoreWork && nativeRetries > 0 && latestPlayer.playWhenReady) {
+                            nativeRetries--
+                            remaining = (target - ahead).coerceAtLeast(1)
+                            delay(2000L)
+                            continue
+                        }
+                        scheduleNativeRadioPrefetch(station)
+                    }
                     return@launch
                 }
 
@@ -4180,6 +4216,15 @@ class PlaybackService : MediaLibraryService() {
                     SmartRadioSession.message.value = when(error) {
                         is NativeRadioException -> error.userMessage
                         else -> station.batchStatus.ifBlank { "Sin más coincidencias por ahora en ${station.categoryLabel}. Puedes volver a cargar." }
+                    }
+                    val ahead = (latestPlayer.currentMediaItemIndex + 1 until latestPlayer.mediaItemCount)
+                        .count { latestPlayer.getMediaItemAt(it).fromAutoplay }
+                    val target = autoTarget(latestParty)
+                    if (ahead < minOf(8, target) && (station.hasMoreWork || error != null) && nativeRetries > 0 && latestPlayer.playWhenReady) {
+                        nativeRetries--
+                        remaining = (target - ahead).coerceAtLeast(1)
+                        delay(2000L)
+                        continue
                     }
                     return@launch
                 }
@@ -4583,6 +4628,7 @@ class PlaybackService : MediaLibraryService() {
         if (!ListenTogether.state.value.inParty && !speakers.active && !isQueueUndoRestoring(exoPlayer) &&
             entering != null && previousStation != null && NativeRadioRules.newAnchor(previousStation.seed, entering)) {
             smartRadioGeneration++
+        smartPrefetchJob?.cancel(); smartPrefetchJob = null
             autoplayLoadJob?.cancel(); autoplayLoadJob = null; autoplaySeed = null
             smartStation = null; smartAppliedAudioPolicy = null
             smartPendingTarget = SmartRadioRanker.TARGET
@@ -7095,6 +7141,7 @@ class PlaybackService : MediaLibraryService() {
     /** Drop every service-side reference that could resurrect the former queue. */
     private fun beginRadioQueue() {
         smartRadioGeneration++
+        smartPrefetchJob?.cancel(); smartPrefetchJob = null
         smartStation = null
         smartAppliedAudioPolicy = null
         SmartRadioSession.busy.value = false

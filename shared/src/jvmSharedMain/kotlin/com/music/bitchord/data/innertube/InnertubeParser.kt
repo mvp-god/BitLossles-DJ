@@ -1375,7 +1375,7 @@ object InnertubeParser {
             else RadioFilter(label, playlist, endpoint.s("videoId"), params, endpoint)
         }.distinct()
         return RadioPage(parseWatchQueue(panel ?: root, preferAudio = preferAudio, preferVideo = preferVideo),
-            panel?.let(::continuationToken), chips)
+            panel?.let { continuationToken(it) ?: collectRenderers(it, "nextRadioContinuationData").firstOrNull().s("continuation") }, chips)
     }
 
     /** One row of a watch queue as a [Song], or null for a row with no id or title. */
