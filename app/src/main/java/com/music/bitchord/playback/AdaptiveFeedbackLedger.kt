@@ -51,7 +51,7 @@ internal class AdaptiveFeedbackLedger {
         } else {
             if(!target.isFinite() || target !in 0.0..1.0) return false
             val old=ratings[track]
-            if(old?.target==target && old.artist==artist) return false
+            if(old!=null && old.target==target && old.artist==artist) return false
             putRating(AdaptiveEvidence(artist,track,recent,previous,target,true))
         }
         cached=null
