@@ -40,6 +40,15 @@ class SoundalikeRulesTest {
         assertFalse(plan.promoteTargetToContext)
         assertTrue(com.music.bitchord.playback.QueueTimeline.computeJumpOrder(tiers,0,3)!!.promoteTargetToContext)
     }
+    @Test fun neighborExpansionRequiresRootAffinityOrIndependentCorroboration() {
+        val artists=setOf("makano","tony dize")
+        val known=SoundalikeTrack("Tema","Makano")
+        val unknown=SoundalikeTrack("Tema","Another Artist")
+        assertTrue(SoundalikeRules.expansionAllowed(known,artists,emptySet()))
+        assertFalse(SoundalikeRules.expansionAllowed(unknown,artists,setOf("makano")))
+        assertTrue(SoundalikeRules.expansionAllowed(unknown,artists,setOf("makano","tony dize")))
+        assertFalse(SoundalikeRules.expansionAllowed(unknown,artists,setOf("makano","unrelated")))
+    }
     @Test fun requiresCatalogIdentityAndNeverVideo() {
         val t=SoundalikeTrack("Déjame Entrar","Makano")
         val s=Song("a","Dejame Entrar","Makano",null,artistId="artist",albumId="album")

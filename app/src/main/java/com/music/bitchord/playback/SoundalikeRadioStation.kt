@@ -76,6 +76,11 @@ internal object SoundalikeRules {
         val seen=hashSetOf<String>()
         return rows.values.sortedByDescending { scores[it.id] ?: 0.0 }.filter { seen.add(it.identity) }
     }
+    /** A fresh neighbor must stay in the root artist circle, or be supported
+     * by two distinct root-circle artists. Never treat the API match as popularity. */
+    fun expansionAllowed(candidate:SoundalikeTrack,rootArtists:Set<String>,supportingArtists:Set<String>):Boolean =
+        key(candidate.artist) in rootArtists || supportingArtists.count { it in rootArtists } >= 2
+
     fun matches(t:SoundalikeTrack,s:Song):Boolean =
         !s.isVideo && !s.albumId.isNullOrBlank() && !s.artistId.isNullOrBlank() &&
         equivalent(t.title,s.title) && key(t.artist)==key(s.artist)
@@ -154,16 +159,36 @@ internal class SoundalikeRadioStation(private val seed:Song) {
     private var main:List<SoundalikeTrack>?=null
     private var listeners:List<SoundalikeTrack>?=null
     private val resolved=mutableMapOf<String,Song>()
-    private val unresolved=hashSetOf<String>()
+    private val queuedAnchors=LinkedHashMap<String,Song>()
+    private val expandedAnchors=LinkedHashSet<String>()
+    private val neighbors=LinkedHashMap<String,SoundalikeTrack>()
+    private val evidence=HashMap<String,MutableSet<String>>()
+    private fun identity(song:Song)=SoundalikeRules.key(song.artist)+"|"+SoundalikeRules.key(song.title)
+
+    fun noteQueued(songs:List<Song>) {
+        // Only songs actually accepted by the player become expansion anchors.
+        for(song in songs) queuedAnchors[identity(song)]=song
+        while(queuedAnchors.size>512) queuedAnchors.remove(queuedAnchors.keys.first())
+    }
+
+    private fun trimCaches() {
+        while(neighbors.size>512) {
+            val oldest=neighbors.keys.first()
+            neighbors.remove(oldest); evidence.remove(oldest)
+        }
+        while(evidence.size>1024) evidence.remove(evidence.keys.first())
+        while(resolved.size>512) resolved.remove(resolved.keys.first())
+        while(expandedAnchors.size>2000) expandedAnchors.remove(expandedAnchors.first())
+    }
     suspend fun tracks(category:String,mode:SmartRadioMode,existing:List<Song>,disliked:Set<String>,limit:Int,
-        policy:SmartRadioAudioPolicy, quickStart:Boolean = false):List<Song> = lock.withLock {
+        policy:SmartRadioAudioPolicy, quickStart:Boolean = false, current:Song = seed):List<Song> = lock.withLock {
         if(limit<=0) return@withLock emptyList()
         val id=if(category=="all" && mode==SmartRadioMode.DISCOVER) "sa-discover" else
             if(category=="all" && mode==SmartRadioMode.SIMILAR) "sa-similar" else category
         if(mode.isMood && category=="all") throw NativeRadioException("Soundalike no ofrece un filtro de ambiente verificado.")
-        // One finite station pool. No unbounded neighbor expansion or silent fallback.
-        suspend fun fetch(kind:String):List<SoundalikeTrack> = try {
-            SoundalikeClient.list(seed,kind)
+        // Keep a rooted station, replenished from accepted tracks in bounded waves.
+        suspend fun fetch(kind:String,anchor:Song=seed):List<SoundalikeTrack> = try {
+            SoundalikeClient.list(anchor,kind)
         } catch(e:CancellationException) { throw e }
         catch(e:NativeRadioException) { throw e }
         catch(_:Exception) { throw NativeRadioException("No se pudo conectar con Soundalike.") }
@@ -180,6 +205,9 @@ internal class SoundalikeRadioStation(private val seed:Song) {
         if(id=="sa-known" && listeners.orEmpty().isEmpty())
             throw NativeRadioException("Soundalike no ofrece Listeners para esta canción.")
         val ranked=SoundalikeRules.rank(if(quickStart && listeners.orEmpty().isNotEmpty()) emptyList() else main.orEmpty(),listeners.orEmpty(),id)
+        val rootArtists=SoundalikeRules.rank(main.orEmpty(),listeners.orEmpty(),"all")
+            .filter { SoundalikeRules.allowed(seed,it,policy) }.map { SoundalikeRules.key(it.artist) }.toSet() +
+            SoundalikeRules.key(seed.artist)
         val blocked=existing+seed
         val selected=ArrayList<Song>()
         val usedArtist=HashMap<String,Int>()
@@ -192,14 +220,17 @@ internal class SoundalikeRadioStation(private val seed:Song) {
             if(!SoundalikeRules.allowed(seed,t,policy)) return
             selected.add(s);usedArtist[artist]=(usedArtist[artist]?:0)+1
         }
-        val candidates=ranked.filter { t -> SoundalikeRules.allowed(seed,t,policy) &&
+        val examined=hashSetOf<String>()
+        suspend fun resolveRows(rows:List<SoundalikeTrack>) {
+        val candidates=rows.filter { t -> SoundalikeRules.allowed(seed,t,policy) &&
             blocked.none { SoundalikeRules.key(it.artist)==SoundalikeRules.key(t.artist) &&
                 SoundalikeRules.equivalent(it.title,t.title) } }
+            .filter { examined.add(it.id) }
         for(batch in candidates.chunked(4)) {
             if(selected.size>=limit || SystemClock.elapsedRealtime()>=deadline) break
             val answers=coroutineScope {
                 batch.map { t -> async {
-                    t to (resolved[t.id] ?: if(t.id in unresolved) null else {
+                    t to (resolved[t.id] ?: run {
                         val left=deadline-SystemClock.elapsedRealtime()
                         if(left<=0) null else withTimeoutOrNull(minOf(4500L,left)) {
                             try {
@@ -217,6 +248,43 @@ internal class SoundalikeRadioStation(private val seed:Song) {
                 // A timeout or temporary search failure remains retryable on the next refill.
             }
         }
+        }
+        resolveRows(ranked)
+        if(!quickStart && selected.size<limit) {
+            resolveRows(neighbors.values.filter { SoundalikeRules.expansionAllowed(it,rootArtists,evidence[it.id].orEmpty()) })
+        }
+        // At most one additional API seed per wave. Prioritize the track the
+        // listener actually chose, then other already queued root-circle tracks.
+        if(!quickStart && selected.size<limit && deadline-SystemClock.elapsedRealtime()>8000L) {
+            val kind=if(id=="sa-similar" || id=="sa-discover") "main" else "listeners"
+            val preferred=queuedAnchors[identity(current)]
+            val anchors=(listOfNotNull(preferred)+queuedAnchors.values.toList().asReversed())
+                .distinctBy(::identity)
+            val anchor=anchors.firstOrNull { a ->
+                SoundalikeRules.key(a.artist) in rootArtists &&
+                    identity(a)!=identity(seed) && identity(a)+"|"+kind !in expandedAnchors
+            }
+            if(anchor!=null) {
+                val rows=try {
+                    withTimeoutOrNull(minOf(12000L,deadline-SystemClock.elapsedRealtime())) { fetch(kind,anchor) }
+                } catch(e:CancellationException) { throw e }
+                catch(e:NativeRadioException) {
+                    if(selected.isEmpty()) throw e
+                    null
+                }
+                if(rows!=null) {
+                    expandedAnchors.add(identity(anchor)+"|"+kind)
+                    for(t in rows) {
+                        if(!SoundalikeRules.allowed(seed,t,policy) || !SoundalikeRules.allowed(anchor,t,policy) ||
+                            (kind=="main" && (t.match ?: 0)<70)) continue
+                        evidence.getOrPut(t.id) { linkedSetOf() }.add(SoundalikeRules.key(anchor.artist))
+                        neighbors.putIfAbsent(t.id,t)
+                    }
+                    resolveRows(neighbors.values.filter { SoundalikeRules.expansionAllowed(it,rootArtists,evidence[it.id].orEmpty()) })
+                }
+            }
+        }
+        trimCaches()
         selected
     }
 }

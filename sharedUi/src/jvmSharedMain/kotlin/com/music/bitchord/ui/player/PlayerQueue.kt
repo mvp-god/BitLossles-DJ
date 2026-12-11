@@ -403,6 +403,8 @@ internal fun InlineQueue(
     // At most one request per scroll gesture, even if the server returns nothing.
     val latestRadioMode by rememberUpdatedState(smartRadioMode)
     val latestRadioCallback by rememberUpdatedState(onSmartRadioMode)
+    val latestRadioCategoryCallback by rememberUpdatedState(onSmartRadioCategory)
+    val latestRadioCategory by rememberUpdatedState(smartRadioSelectedCategory)
     val latestRadioCanLoad by rememberUpdatedState(gesturesEnabled && !controlsLocked &&
         autoplayEnabled && !smartRadioBusy && !selectionState.active &&
         tracks.autoplay.size < com.music.bitchord.playback.SmartRadioRanker.MAX_PENDING)
@@ -417,7 +419,8 @@ internal fun InlineQueue(
                 val callback = latestRadioCallback
                 if (mode != null && callback != null) {
                     requested = true
-                    callback(mode)
+                    val categoryCallback = latestRadioCategoryCallback
+                    if(categoryCallback != null) categoryCallback(latestRadioCategory) else callback(mode)
                 }
             }
         }
@@ -706,9 +709,12 @@ internal fun InlineQueue(
                     item(key = "smart-radio-more") {
                         val canLoad = gesturesEnabled && !controlsLocked && !smartRadioBusy &&
                             tracks.autoplay.size < com.music.bitchord.playback.SmartRadioRanker.MAX_PENDING
-                        TextButton(onClick = { onSmartRadioMode(smartRadioMode) }, enabled = canLoad,
+                        TextButton(onClick = {
+                            if(onSmartRadioCategory != null) onSmartRadioCategory(smartRadioSelectedCategory)
+                            else onSmartRadioMode(smartRadioMode)
+                        }, enabled = canLoad,
                             modifier = Modifier.fillMaxWidth()) {
-                            Text(if (smartRadioBusy) "Buscando…" else if (canLoad) "Cargar más recomendaciones" else "Radio continua", color = Color.White)
+                            Text(if (smartRadioBusy) "Buscando…" else if (canLoad) "Radio continua · cargar más" else "Radio continua", color = Color.White)
                         }
                     }
                 }

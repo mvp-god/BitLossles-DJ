@@ -3885,8 +3885,9 @@ class PlaybackService : MediaLibraryService() {
 
     private suspend fun smartRadioTracks(existing: List<Song>, station: SmartRadioStation, limit: Int,
                                  policy: SmartRadioAudioPolicy = SmartRadioAudioPreferences.read(this),
-                                 quickStart: Boolean = false): List<Song> =
-        station.tracks(existing, limit, policy, quickStart).map {
+                                 quickStart: Boolean = false,
+                                 current: Song = station.seed): List<Song> =
+        station.tracks(existing, limit, policy, quickStart, current).map {
             val seed = station.seed
             it.copy(radioName = seed.radioName, playbackSource = seed.playbackSource,
                 playbackSourceType = seed.playbackSourceType, playbackSourceId = seed.playbackSourceId)
@@ -3922,7 +3923,7 @@ class PlaybackService : MediaLibraryService() {
             if(sameAnchor) prior!!.nativeFilters else emptyList(),
         )
         val ahead = (initial.currentMediaItemIndex + 1 until initial.mediaItemCount).count { initial.getMediaItemAt(it).fromAutoplay }
-        val target = SmartRadioRanker.target(ahead, more)
+        val target = if(policy.externalEngine && !more) 30 else SmartRadioRanker.target(ahead, more)
         if (more && ahead >= target) {
             SmartRadioSession.message.value = "La cola ya tiene suficientes canciones; se ampliará al avanzar."
             return false
@@ -3939,7 +3940,7 @@ class PlaybackService : MediaLibraryService() {
                 more || it <= initial.currentMediaItemIndex || !initial.getMediaItemAt(it).fromAutoplay
             }.map { initial.getMediaItemAt(it).toSong() }
             val result = withTimeoutOrNull(45_000L) {
-                smartRadioTracks(protected, station, if (more) target - ahead else target, policy)
+                smartRadioTracks(protected, station, if (more) target - ahead else target, policy, current = currentSeed)
             }.orEmpty()
             val current = player
             if (generation != smartRadioGeneration) return false
@@ -4058,7 +4059,7 @@ class PlaybackService : MediaLibraryService() {
         if (!party.inParty && smartStation == null) {
             smartStation = SmartRadioStation(current, com.music.bitchord.data.model.SmartRadioMode.ALL)
             smartAppliedAudioPolicy = SmartRadioAudioPreferences.read(this)
-            smartPendingTarget = SmartRadioRanker.TARGET
+            smartPendingTarget = if(soundalikeEnabled) 30 else SmartRadioRanker.TARGET
         }
         if (AppSettings.dontRepeatSuggestions.value) sessionSongHistory += current
         // In a party the server's queue is the one being topped up, and this
@@ -4080,7 +4081,8 @@ class PlaybackService : MediaLibraryService() {
         autoplayLoadJob = scope.launch {
             var quickStart = soundalikeEnabled && queuedAutoplay == 0 && needed > 0 && smartStation?.categoryId == "all"
             var remaining = if (quickStart) minOf(6, needed) else needed.coerceAtLeast(1)
-            var soundalikeRetry = true
+            var soundalikeEmptyRetries = 2
+            var soundalikeWaves = 0
             var emptyRefreshesRemaining = MAX_AUTOPLAY_EMPTY_REFRESHES
             // Which song seeds the radio: this one first, then — when its radio
             // has nothing new left — the songs before it, one further back each
@@ -4116,7 +4118,7 @@ class PlaybackService : MediaLibraryService() {
                         audioPolicy = if (activeParty.inParty) null else SmartRadioAudioPreferences.read(this@PlaybackService))
                 } else {
                     try { Result.success(withTimeoutOrNull(45_000L) {
-                        smartRadioTracks(existing, station, remaining, currentPolicy, quickStart)
+                        smartRadioTracks(existing, station, remaining, currentPolicy, quickStart, current)
                     }.orEmpty()) }
                     catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (e: Exception) { Result.failure(e) }
@@ -4186,12 +4188,14 @@ class PlaybackService : MediaLibraryService() {
                         }
                     }
                     if (AppSettings.dontRepeatSuggestions.value) sessionSongHistory += resolved
-                    if (quickStart && station != null) {
+                    if (soundalikeEnabled && station != null) {
                         quickStart = false
                         remaining = autoTarget(latestParty) -
                             (latestPlayer.currentMediaItemIndex + 1 until latestPlayer.mediaItemCount)
                                 .count { latestPlayer.getMediaItemAt(it).fromAutoplay }
-                        if (remaining > 0) continue
+                        // Publish each batch immediately. Refill independently
+                        // of user scroll and repeat on later playback transitions.
+                        if (remaining > 0 && ++soundalikeWaves < 4) continue
                     }
                     return@launch
                 }
@@ -4206,19 +4210,24 @@ class PlaybackService : MediaLibraryService() {
                 // plays at the end of the queue, and stops with it.
                 if (station != null) {
                     val error = result.exceptionOrNull()
-                    if (soundalikeEnabled && soundalikeRetry &&
+                    if (soundalikeEnabled && soundalikeEmptyRetries > 0 && soundalikeWaves < 4 &&
                         (latestPlayer.currentMediaItemIndex + 1 until latestPlayer.mediaItemCount)
-                            .none { latestPlayer.getMediaItemAt(it).fromAutoplay }) {
-                        soundalikeRetry = false
+                            .count { it >= 0 && latestPlayer.getMediaItemAt(it).fromAutoplay } < autoTarget(latestParty) &&
+                        (error !is NativeRadioException || !error.userMessage.contains("limitó"))) {
+                        soundalikeEmptyRetries--
+                        soundalikeWaves++
                         quickStart = false
-                        remaining = needed.coerceAtLeast(1)
+                        remaining = (autoTarget(latestParty) -
+                            (latestPlayer.currentMediaItemIndex + 1 until latestPlayer.mediaItemCount)
+                                .count { latestPlayer.getMediaItemAt(it).fromAutoplay }).coerceAtLeast(1)
                         delay(2500L)
                         continue
                     }
                     SmartRadioSession.message.value = when(error) {
                         is NativeRadioException -> error.userMessage
                         is LastFmRadioException -> error.userMessage
-                        else -> "Sin más coincidencias por ahora en ${station.categoryLabel}. Puedes volver a cargar."
+                        else -> if(soundalikeEnabled) "Radio continua · se buscarán más coincidencias al avanzar." else
+                            "Sin más coincidencias por ahora en ${station.categoryLabel}. Puedes volver a cargar."
                     }
                     return@launch
                 }

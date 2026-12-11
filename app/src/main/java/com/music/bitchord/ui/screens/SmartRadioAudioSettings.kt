@@ -20,7 +20,7 @@ internal fun SmartRadioAudioSettings() {
     }
     SettingsGroup(header = "Motor de recomendaciones",
         footer = "Soundalike es experimental. Envía título y artista de la canción semilla al servicio externo, sin credenciales ni historial. Desactívalo para volver a YouTube Music y selecciona Todo para regenerar la cola.") {
-        RadioAudioToggle("Soundalike Fusion 5.1 (experimental)",
+        RadioAudioToggle("Soundalike Fusion 5.2 (experimental)",
             "Combina similitud musical y afinidad entre oyentes. No requiere clave API. Selecciona Todo para aplicar el cambio.",
             policy.externalEngine) { update(policy.copy(externalEngine = it)) }
         Text(if (policy.externalEngine) "Fuente: Soundalike · catálogo de BitChord" else "Fuente: YouTube Music · radio nativa",
@@ -36,7 +36,7 @@ internal fun SmartRadioAudioSettings() {
             policy.allowRemixes) { update(policy.copy(allowRemixes = it)) }
     }
     SettingsGroup(header = "Configuración recomendada") {
-        Text("Todo carga primero recomendaciones de oyentes y después combina ambos rankings. Similares y Por descubrir exigen afinidad adicional; Conocidas usa solo Listeners (no mide popularidad real). Por descubrir excluye el historial local. Las listas son finitas y pueden ser parciales.",
+        Text("Todo carga primero recomendaciones de oyentes y después combina ambos rankings. Similares y Por descubrir exigen afinidad adicional; Conocidas usa solo Listeners (no mide popularidad real). Por descubrir excluye el historial local. La radio repone recomendaciones mientras AutoPlay esté activo. La continuidad depende de la conexión y de las coincidencias válidas del catálogo.",
             modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         TextButton(onClick = { update(SmartRadioAudioPolicy()) }, modifier = Modifier.fillMaxWidth()) {
             Text("Restablecer preferencias", color = MaterialTheme.colorScheme.onSurface)
