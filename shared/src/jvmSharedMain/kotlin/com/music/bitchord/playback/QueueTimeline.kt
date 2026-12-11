@@ -172,6 +172,7 @@ object QueueTimeline {
         tiers: List<QueueTier>,
         currentIndex: Int,
         targetIndex: Int,
+        preserveAutoplayStation: Boolean = false,
     ): JumpOrderPlan? {
         if (currentIndex !in tiers.indices || targetIndex !in tiers.indices) return null
         if (targetIndex <= currentIndex) {
@@ -183,6 +184,14 @@ object QueueTimeline {
         }
 
         val targetTier = tiers[targetIndex]
+        if (preserveAutoplayStation && targetTier == QueueTier.AUTOPLAY) {
+            // Move the chosen suggestion next, keeping every other unplayed row
+            // and the target's AUTOPLAY identity. No station pivot.
+            val order = (0..currentIndex).toList() + targetIndex +
+                (currentIndex + 1 until tiers.size).filter { it != targetIndex }
+            return JumpOrderPlan(isPureSeek = targetIndex == currentIndex + 1,
+                newOrderIndices = order, newTargetIndex = currentIndex + 1)
+        }
         return when (targetTier) {
             QueueTier.CONTEXT -> {
                 val crossedUserQueue = (currentIndex + 1 until targetIndex).filter { tiers[it] == QueueTier.USER_QUEUE }

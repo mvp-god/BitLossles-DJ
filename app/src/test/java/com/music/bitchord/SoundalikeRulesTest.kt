@@ -15,12 +15,30 @@ class SoundalikeRulesTest {
         assertTrue(SoundalikeRules.allowed(seed,SoundalikeTrack("Shattered Dreams (Remastered 2008)","Johnny Hates Jazz"),SmartRadioAudioPolicy()))
     }
     @Test fun fusionDeduplicatesIsrcAndRewardsConsensus() {
-        val a=SoundalikeTrack("A","Artist","USAAA1234567")
-        val b=SoundalikeTrack("B","Artist 2","USAAA1234568")
-        val c=SoundalikeTrack("C","Artist 3","USAAA1234569")
-        assertEquals(listOf(b,a,c),SoundalikeRules.rank(listOf(a,b),listOf(b,c),"all"))
-        assertEquals(a,SoundalikeRules.rank(listOf(a),listOf(c),"sa-similar").first())
-        assertEquals(c,SoundalikeRules.rank(listOf(a),listOf(c),"sa-known").first())
+        val a=SoundalikeTrack("A","Artist","USAAA1234567",90)
+        val b=SoundalikeTrack("B","Artist 2","USAAA1234568",90)
+        val c=SoundalikeTrack("C","Artist 3","USAAA1234569",9)
+        assertEquals(listOf(b,c,a),SoundalikeRules.rank(listOf(a,b),listOf(b,c),"all"))
+        assertEquals(listOf(a),SoundalikeRules.rank(listOf(a),listOf(c),"sa-similar"))
+        assertEquals(listOf(c),SoundalikeRules.rank(listOf(a),listOf(c),"sa-known"))
+        assertEquals(listOf(b,a),SoundalikeRules.rank(listOf(a,b),listOf(b,c),"sa-discover"))
+    }
+    @Test fun lowConfidenceMainIsExcludedUnlessListenersCorroborates() {
+        val weak=SoundalikeTrack("Weak","Artist","USAAA1234567",30)
+        val strong=SoundalikeTrack("Strong","Other","USAAA1234568",90)
+        assertEquals(listOf(strong),SoundalikeRules.rank(listOf(weak,strong),emptyList(),"sa-discover"))
+        assertTrue(SoundalikeRules.rank(listOf(weak,strong),listOf(weak),"sa-discover").contains(weak))
+    }
+    @Test fun preservesAllUnplayedRowsWhenPickingSuggestion() {
+        val tiers=listOf(com.music.bitchord.data.model.QueueTier.CONTEXT,
+            com.music.bitchord.data.model.QueueTier.USER_QUEUE,
+            com.music.bitchord.data.model.QueueTier.AUTOPLAY,
+            com.music.bitchord.data.model.QueueTier.AUTOPLAY,
+            com.music.bitchord.data.model.QueueTier.AUTOPLAY)
+        val plan=com.music.bitchord.playback.QueueTimeline.computeJumpOrder(tiers,0,3,true)!!
+        assertEquals(listOf(0,3,1,2,4),plan.newOrderIndices)
+        assertFalse(plan.promoteTargetToContext)
+        assertTrue(com.music.bitchord.playback.QueueTimeline.computeJumpOrder(tiers,0,3)!!.promoteTargetToContext)
     }
     @Test fun requiresCatalogIdentityAndNeverVideo() {
         val t=SoundalikeTrack("Déjame Entrar","Makano")

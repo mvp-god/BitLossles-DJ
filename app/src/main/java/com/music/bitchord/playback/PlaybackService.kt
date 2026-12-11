@@ -1097,7 +1097,11 @@ class PlaybackService : MediaLibraryService() {
             // speaker — an internal path, since the session player's door
             // already sends a listener's play to the receiver. The phone goes
             // quiet again and the receiver is asked instead.
-            if (playWhenReady) player?.let(speakers::onLocalStartedPlaying)
+            if (playWhenReady) {
+                player?.let(speakers::onLocalStartedPlaying)
+                if (SmartRadioAudioPreferences.read(this@PlaybackService).externalEngine &&
+                    autoplayLoadJob?.isActive != true) loadAutoplayForCurrentTrack()
+            }
             publishWidgetState(playing = playWhenReady)
             // The only place the *reason* can be read. A party has to tell a
             // pause the listener asked for from one another app imposed, and
@@ -2083,6 +2087,8 @@ class PlaybackService : MediaLibraryService() {
         lockedTransport = { playing -> partySync?.onLockedTransport(playing) == true },
         cast = speakers,
         onShuffleRequest = ::toggleShuffleFromSession,
+        preserveAutoplayStation = { smartStation?.soundalikeActive == true &&
+            SmartRadioAudioPreferences.read(this).externalEngine && !ListenTogether.state.value.inParty && !speakers.active },
     ) { lastPublishedSubtitle }
 
     /**
@@ -3543,6 +3549,9 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun startBoundedContext(args: Bundle) {
         smartRadioGeneration++
+        autoplayLoadJob?.cancel()
+        autoplayLoadJob = null
+        autoplaySeed = null
         smartStation = null
         smartAppliedAudioPolicy = null
         SmartRadioSession.busy.value = false
@@ -3559,6 +3568,7 @@ class PlaybackService : MediaLibraryService() {
         saveBoundedContextSnapshot(exoPlayer)
         exoPlayer.prepare()
         exoPlayer.play()
+        loadAutoplayForCurrentTrack()
     }
 
     // Must run on the player/application thread. Does not set the player's queue.
@@ -3874,8 +3884,9 @@ class PlaybackService : MediaLibraryService() {
         if (!party.inParty) smartPendingTarget else MAX_QUEUED_AUTOPLAY
 
     private suspend fun smartRadioTracks(existing: List<Song>, station: SmartRadioStation, limit: Int,
-                                 policy: SmartRadioAudioPolicy = SmartRadioAudioPreferences.read(this)): List<Song> =
-        station.tracks(existing, limit, policy).map {
+                                 policy: SmartRadioAudioPolicy = SmartRadioAudioPreferences.read(this),
+                                 quickStart: Boolean = false): List<Song> =
+        station.tracks(existing, limit, policy, quickStart).map {
             val seed = station.seed
             it.copy(radioName = seed.radioName, playbackSource = seed.playbackSource,
                 playbackSourceType = seed.playbackSourceType, playbackSourceId = seed.playbackSourceId)
@@ -3895,7 +3906,8 @@ class PlaybackService : MediaLibraryService() {
         val policy = SmartRadioAudioPreferences.read(this)
         val currentSeed = seedItem.toSong()
         val prior = smartStation
-        val sameAnchor = prior != null && !NativeRadioRules.newAnchor(prior.seed, currentSeed)
+        val sameAnchor = prior != null && (!NativeRadioRules.newAnchor(prior.seed, currentSeed) ||
+            (prior.soundalikeActive && prior.ownsSuggestion(currentSeed)))
         val localSoundalike = SoundalikeCategories.isLocal(categoryId)
         val endpoint = if (categoryId == "all" || localSoundalike) null else SmartRadioSession.endpoint(categoryId)
         if ((localSoundalike && !policy.externalEngine) ||
@@ -3981,7 +3993,7 @@ class PlaybackService : MediaLibraryService() {
         } finally {
             if (generation == smartRadioGeneration) {
                 SmartRadioSession.busy.value = false
-                if (autoplaySeed == null && smartStation === station) loadAutoplayForCurrentTrack()
+                if (autoplaySeed == null) loadAutoplayForCurrentTrack()
             }
         }
     }
@@ -4025,7 +4037,7 @@ class PlaybackService : MediaLibraryService() {
      * everything arriving in one burst at the end of the queue.
      */
     private fun loadAutoplayForCurrentTrack() {
-        if (SmartRadioSession.busy.value) return
+        if (SmartRadioSession.busy.value || autoplayLoadJob?.isActive == true) return
         val exoPlayer = player ?: return
         if (isQueueUndoRestoring(exoPlayer)) return
         val party = ListenTogether.state.value
@@ -4035,7 +4047,11 @@ class PlaybackService : MediaLibraryService() {
         ) {
             return
         }
-        if (boundedContextWindow != null && !boundedAutoplayEligible(exoPlayer)) {
+        val currentPolicy = SmartRadioAudioPreferences.read(this)
+        val soundalikeEnabled = !party.inParty && !speakers.active && currentPolicy.externalEngine
+        // Preload the independent radio behind the bounded context rather than
+        // requiring the user to finish the whole search/album first.
+        if (boundedContextWindow != null && !boundedAutoplayEligible(exoPlayer) && !soundalikeEnabled) {
             return
         }
         val current = exoPlayer.currentMediaItem?.toSong() ?: return
@@ -4054,14 +4070,17 @@ class PlaybackService : MediaLibraryService() {
                 .count { exoPlayer.getMediaItemAt(it).fromAutoplay }
         val needed = autoTarget(party) - queuedAutoplay
         // A prefilled radio can already have 20 tracks. Still load its native chips.
-        val needsCategories = !party.inParty && smartStation?.nativeSeedId == null &&
-            (smartStation?.soundalikeActive != true)
+        if (soundalikeEnabled) SmartRadioSession.showSoundalike(smartStation?.categoryId ?: "all")
+        val needsCategories = !party.inParty && !soundalikeEnabled && smartStation?.nativeSeedId == null
         if (needed <= 0 && !needsCategories) return
         if (autoplaySeed == current.videoId) return
         autoplaySeed = current.videoId
         val stationGeneration = smartRadioGeneration
+        if (soundalikeEnabled && queuedAutoplay == 0) SmartRadioSession.message.value = "Buscando recomendaciones de Soundalike…"
         autoplayLoadJob = scope.launch {
-            var remaining = needed.coerceAtLeast(1)
+            var quickStart = soundalikeEnabled && queuedAutoplay == 0 && needed > 0 && smartStation?.categoryId == "all"
+            var remaining = if (quickStart) minOf(6, needed) else needed.coerceAtLeast(1)
+            var soundalikeRetry = true
             var emptyRefreshesRemaining = MAX_AUTOPLAY_EMPTY_REFRESHES
             // Which song seeds the radio: this one first, then — when its radio
             // has nothing new left — the songs before it, one further back each
@@ -4096,7 +4115,9 @@ class PlaybackService : MediaLibraryService() {
                     loadAutoplayTracks(existing, seedSong, remaining,
                         audioPolicy = if (activeParty.inParty) null else SmartRadioAudioPreferences.read(this@PlaybackService))
                 } else {
-                    try { Result.success(withTimeoutOrNull(45_000L) { smartRadioTracks(existing, station, remaining) }.orEmpty()) }
+                    try { Result.success(withTimeoutOrNull(45_000L) {
+                        smartRadioTracks(existing, station, remaining, currentPolicy, quickStart)
+                    }.orEmpty()) }
                     catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (e: Exception) { Result.failure(e) }
                 }
@@ -4165,6 +4186,13 @@ class PlaybackService : MediaLibraryService() {
                         }
                     }
                     if (AppSettings.dontRepeatSuggestions.value) sessionSongHistory += resolved
+                    if (quickStart && station != null) {
+                        quickStart = false
+                        remaining = autoTarget(latestParty) -
+                            (latestPlayer.currentMediaItemIndex + 1 until latestPlayer.mediaItemCount)
+                                .count { latestPlayer.getMediaItemAt(it).fromAutoplay }
+                        if (remaining > 0) continue
+                    }
                     return@launch
                 }
 
@@ -4178,6 +4206,15 @@ class PlaybackService : MediaLibraryService() {
                 // plays at the end of the queue, and stops with it.
                 if (station != null) {
                     val error = result.exceptionOrNull()
+                    if (soundalikeEnabled && soundalikeRetry &&
+                        (latestPlayer.currentMediaItemIndex + 1 until latestPlayer.mediaItemCount)
+                            .none { latestPlayer.getMediaItemAt(it).fromAutoplay }) {
+                        soundalikeRetry = false
+                        quickStart = false
+                        remaining = needed.coerceAtLeast(1)
+                        delay(2500L)
+                        continue
+                    }
                     SmartRadioSession.message.value = when(error) {
                         is NativeRadioException -> error.userMessage
                         is LastFmRadioException -> error.userMessage
@@ -4583,7 +4620,8 @@ class PlaybackService : MediaLibraryService() {
         val entering = mediaItem?.toSong()
         val previousStation = smartStation
         if (!ListenTogether.state.value.inParty && !speakers.active && !isQueueUndoRestoring(exoPlayer) &&
-            entering != null && previousStation != null && NativeRadioRules.newAnchor(previousStation.seed, entering)) {
+            entering != null && previousStation != null && NativeRadioRules.newAnchor(previousStation.seed, entering) &&
+            !(previousStation.soundalikeActive && previousStation.ownsSuggestion(entering))) {
             smartRadioGeneration++
             autoplayLoadJob?.cancel(); autoplayLoadJob = null; autoplaySeed = null
             smartStation = null; smartAppliedAudioPolicy = null
@@ -9133,6 +9171,7 @@ class PlaybackService : MediaLibraryService() {
         private val onQueueUndoRouteChanged: () -> Unit,
         /** Flips the app's own shuffle — the queue edit in [QueueShuffle]. */
         private val onShuffleRequest: () -> Unit,
+        private val preserveAutoplayStation: () -> Boolean,
         private val getSubtitle: () -> String?,
     ) : ForwardingPlayer(player), CastSink {
 
@@ -9693,6 +9732,7 @@ class PlaybackService : MediaLibraryService() {
                 mediaItemIndex,
                 positionMs = positionMs,
                 play = false,
+                preserveAutoplayStation = preserveAutoplayStation(),
             )
         }
 

@@ -18,11 +18,14 @@ internal object SmartRadioSession {
         categories.value = listOf("all" to "Todo")
         selectedCategory.value = "all"
     }
+    fun showSoundalike(categoryId: String) {
+        endpoints = emptyMap()
+        categories.value = SoundalikeCategories.labels.toList()
+        selectedCategory.value = categoryId.takeIf { it in SoundalikeCategories.labels } ?: "all"
+    }
     fun publish(station: SmartRadioStation) {
         if (station.soundalikeActive) {
-            endpoints = emptyMap()
-            categories.value = SoundalikeCategories.labels.toList()
-            selectedCategory.value = station.categoryId.takeIf { it in SoundalikeCategories.labels } ?: "all"
+            showSoundalike(station.categoryId)
             return
         }
         if(station.categoryId != "all") {

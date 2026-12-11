@@ -28,7 +28,7 @@ internal object SoundalikeCategories {
         "sa-known" to "Conocidas", "sa-discover" to "Por descubrir")
     fun isLocal(id: String) = id != "all" && id in labels
 }
-internal data class SoundalikeTrack(val title:String, val artist:String, val isrc:String = "") {
+internal data class SoundalikeTrack(val title:String, val artist:String, val isrc:String = "", val match:Int? = null) {
     val identity get() = SoundalikeRules.key(artist) + "|" + SoundalikeRules.key(title)
     val id get() = isrc.uppercase(Locale.ROOT).replace("-", "").takeIf { it.matches(Regex("[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")) } ?: identity
 }
@@ -53,10 +53,21 @@ internal object SoundalikeRules {
     }
     /** Reciprocal rank fusion: rankings, not the incompatible raw match scores. */
     fun rank(main:List<SoundalikeTrack>,listeners:List<SoundalikeTrack>,category:String):List<SoundalikeTrack> {
-        val weights=when(category) { "sa-similar" -> 0.85 to 0.15; "sa-known" -> 0.20 to 0.80; "sa-discover" -> 0.80 to 0.20; else -> 0.50 to 0.50 }
+        // Listeners indicates collective affinity, not measured popularity.
+        // Discovery must have either cross-list support or a strong Main signal.
+        val listenerIds = listeners.map { it.id }.toSet()
+        val eligibleMain = main.filter { it.id in listenerIds || (it.match ?: 0) >= 70 }
+        val mainIds = main.map { it.id }.toSet()
+        val sources = when(category) {
+            "sa-known" -> main.filter { it.id in listenerIds } to listeners
+            "sa-discover" -> eligibleMain to listeners.filter { it.id in mainIds }
+            "sa-similar" -> eligibleMain to listeners.filter { it.id in mainIds }
+            else -> eligibleMain to listeners
+        }
+        val weights=when(category) { "sa-similar" -> 0.85 to 0.15; "sa-known" -> 0.10 to 0.90; "sa-discover" -> 0.80 to 0.20; else -> 0.35 to 0.65 }
         val scores=linkedMapOf<String,Double>()
         val rows=linkedMapOf<String,SoundalikeTrack>()
-        for((list,weight) in listOf(main to weights.first,listeners to weights.second)) {
+        for((list,weight) in listOf(sources.first to weights.first,sources.second to weights.second)) {
             list.distinctBy { it.id }.forEachIndexed { index,t ->
                 rows.putIfAbsent(t.id,t)
                 scores[t.id]=(scores[t.id]?:0.0)+weight/(12.0+index)
@@ -125,7 +136,8 @@ internal object SoundalikeClient {
                     (0 until (arr?.length() ?: 0)).mapNotNull { i ->
                         val row=arr?.optJSONObject(i) ?: return@mapNotNull null
                         val t=SoundalikeTrack(row.optString("title"),row.optString("artist"),
-                            row.optString("isrc").takeUnless { it=="null" }.orEmpty())
+                            row.optString("isrc").takeUnless { it=="null" }.orEmpty(),
+                            row.optInt("match", -1).takeIf { it in 0..100 })
                         t.takeIf { it.title.isNotBlank() && it.artist.isNotBlank() }
                     }
                 }
@@ -144,7 +156,7 @@ internal class SoundalikeRadioStation(private val seed:Song) {
     private val resolved=mutableMapOf<String,Song>()
     private val unresolved=hashSetOf<String>()
     suspend fun tracks(category:String,mode:SmartRadioMode,existing:List<Song>,disliked:Set<String>,limit:Int,
-        policy:SmartRadioAudioPolicy):List<Song> = lock.withLock {
+        policy:SmartRadioAudioPolicy, quickStart:Boolean = false):List<Song> = lock.withLock {
         if(limit<=0) return@withLock emptyList()
         val id=if(category=="all" && mode==SmartRadioMode.DISCOVER) "sa-discover" else
             if(category=="all" && mode==SmartRadioMode.SIMILAR) "sa-similar" else category
@@ -155,18 +167,19 @@ internal class SoundalikeRadioStation(private val seed:Song) {
         } catch(e:CancellationException) { throw e }
         catch(e:NativeRadioException) { throw e }
         catch(_:Exception) { throw NativeRadioException("No se pudo conectar con Soundalike.") }
-        if(main==null) main=fetch("main")
         if(listeners==null) {
             try { listeners=fetch("listeners") }
             catch(e:CancellationException) { throw e }
-            catch(e:NativeRadioException) {
-                if(id=="sa-known" || main.orEmpty().isEmpty()) throw e
-                listeners=emptyList()
-            }
+            catch(e:NativeRadioException) { if(id=="sa-known") throw e }
+        }
+        if((!quickStart || listeners.orEmpty().isEmpty()) && main==null) {
+            try { main=fetch("main") }
+            catch(e:CancellationException) { throw e }
+            catch(e:NativeRadioException) { if(listeners.orEmpty().isEmpty() || id=="sa-discover" || id=="sa-similar") throw e }
         }
         if(id=="sa-known" && listeners.orEmpty().isEmpty())
             throw NativeRadioException("Soundalike no ofrece Listeners para esta canción.")
-        val ranked=SoundalikeRules.rank(main.orEmpty(),listeners.orEmpty(),id)
+        val ranked=SoundalikeRules.rank(if(quickStart && listeners.orEmpty().isNotEmpty()) emptyList() else main.orEmpty(),listeners.orEmpty(),id)
         val blocked=existing+seed
         val selected=ArrayList<Song>()
         val usedArtist=HashMap<String,Int>()

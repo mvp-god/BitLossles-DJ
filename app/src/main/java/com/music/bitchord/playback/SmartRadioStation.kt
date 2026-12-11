@@ -70,7 +70,11 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
         while (candidates.size > 1000) candidates.remove(candidates.keys.first())
     }
 
-    suspend fun tracks(existing: List<Song>, limit: Int, audioPolicy: SmartRadioAudioPolicy): List<Song> {
+    fun ownsSuggestion(song: Song): Boolean = song.queueEntryId != null &&
+        used.values.any { it.queueEntryId == song.queueEntryId }
+
+    suspend fun tracks(existing: List<Song>, limit: Int, audioPolicy: SmartRadioAudioPolicy,
+        quickStart: Boolean = false): List<Song> {
         if (limit <= 0) return emptyList()
         soundalikeActive = nativeFilter == null && audioPolicy.externalEngine
         if (soundalikeActive) {
@@ -78,7 +82,7 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
             val discovery = categoryId == "sa-discover" || mode == SmartRadioMode.DISCOVER
             val known = if (discovery) ListeningStats.summary(ReplayPeriod.ALL_TIME).songs.map { it.song } else emptyList()
             return soundalike.tracks(categoryId, mode, existing + used.values + known,
-                ratings.filterValues { it == LikeStatus.DISLIKE }.keys, limit, audioPolicy)
+                ratings.filterValues { it == LikeStatus.DISLIKE }.keys, limit, audioPolicy, quickStart)
         }
         if (SoundalikeCategories.isLocal(categoryId)) throw NativeRadioException("Cambia a Todo para usar la radio nativa.")
         val deadline = SystemClock.elapsedRealtime() + 30_000L
