@@ -444,6 +444,7 @@ object AppSettings {
     val equalizerPreset = MutableStateFlow(EqualizerPreset.FLAT)
 
     val playbackSpeed = MutableStateFlow(1.0f)
+    val audioStudio = MutableStateFlow(com.music.bitchord.playback.AudioStudioConfig.OFF)
     val themeMode = MutableStateFlow(ThemeMode.DARK)
     val appFont = MutableStateFlow(AppFont.DEFAULT)
 
@@ -1096,6 +1097,11 @@ object AppSettings {
         equalizerBands.value = readEqualizerBands()
         equalizerPreset.value = EqualizerPreset.matching(equalizerBands.value)
         playbackSpeed.value = prefs.getFloat(KEY_SPEED, 1.0f)
+        audioStudio.value = com.music.bitchord.playback.AudioStudioConfig(
+            prefs.getBoolean("studio_loudness",false), prefs.getFloat("studio_gain_db",0f),
+            prefs.getInt("studio_compression",0), prefs.getBoolean("studio_preserve_pitch",true),
+            prefs.getInt("studio_semitones",0), prefs.getInt("studio_reverb",0)
+        ).normalized()
         themeMode.value = runCatching {
             ThemeMode.valueOf(prefs.getString(KEY_THEME, null) ?: "DARK")
         }.getOrDefault(ThemeMode.DARK)
@@ -1519,6 +1525,14 @@ object AppSettings {
         return List(EqLayout.MANUAL_COUNT) {
             stored.getOrElse(it) { 0f }.coerceIn(-EqLayout.MANUAL_RANGE_DB, EqLayout.MANUAL_RANGE_DB)
         }
+    }
+
+    fun setAudioStudio(value: com.music.bitchord.playback.AudioStudioConfig) {
+        val c=value.normalized()
+        audioStudio.value=c
+        prefs.edit().putBoolean("studio_loudness",c.loudness).putFloat("studio_gain_db",c.gainDb)
+            .putInt("studio_compression",c.compression).putBoolean("studio_preserve_pitch",c.preservePitch)
+            .putInt("studio_semitones",c.semitones).putInt("studio_reverb",c.reverb).apply()
     }
 
     fun setPlaybackSpeed(value: Float) {
