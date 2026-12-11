@@ -18,17 +18,43 @@ internal fun SmartRadioAudioSettings() {
         policy = value
         SmartRadioAudioPreferences.save(context, value)
     }
+    val memory = com.music.bitchord.data.RadioPreferenceMemory
+    val preferences by memory.state.collectAsState()
+    val syncMessage by memory.message.collectAsState()
     SettingsGroup(header = "Motor de recomendaciones",
-        footer = "Soundalike es experimental. Envía título y artista de la canción semilla al servicio externo, sin credenciales ni historial. Desactívalo para volver a YouTube Music y selecciona Todo para regenerar la cola.") {
-        RadioAudioToggle("Soundalike Fusion 5.2 (experimental)",
-            "Combina similitud musical y afinidad entre oyentes. No requiere clave API. Selecciona Todo para aplicar el cambio.",
+        footer = "Motor unificado experimental. Al activarlo, se envían título y artista a Soundalike y MusicBrainz para recomendaciones y metadatos, sin credenciales ni valoraciones. Desactivado conserva la radio nativa. Selecciona Todo para aplicar.") {
+        RadioAudioToggle("Triple Intelligence 6.0",
+            "YouTube Music + Soundalike + filtro BitChord. Una sola cola coordinada.",
             policy.externalEngine) { update(policy.copy(externalEngine = it)) }
-        Text(if (policy.externalEngine) "Fuente: Soundalike · catálogo de BitChord" else "Fuente: YouTube Music · radio nativa",
+        Text(if (policy.externalEngine) "Fuentes: YouTube Music + Soundalike · BitChord Intelligence" else "Radio nativa · servicio externo no autorizado",
             modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    SettingsGroup(header = "Coherencia musical") {
+        RadioAudioToggle("Género estricto","Solo admite género compatible identificado por metadatos. Puede reducir mucho la cola.",
+            policy.strictGenre) { update(policy.copy(strictGenre=it)) }
+        Text("Sin modo estricto, las canciones sin género identificado requieren consenso entre motores o coincidencia de artista. La popularidad numérica no está verificada.",
+            modifier=Modifier.padding(16.dp),color=MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    SettingsGroup(header = "Memoria musical") {
+        Text(if(preferences.profile=="guest") "Invitado · preferencias guardadas en este teléfono" else "Perfil conectado · preferencias aisladas",
+            modifier=Modifier.padding(16.dp))
+        Text("Likes: "+preferences.entries.values.count { it.status==com.music.bitchord.data.model.LikeStatus.LIKE }+
+            " · Dislikes: "+preferences.entries.values.count { it.status==com.music.bitchord.data.model.LikeStatus.DISLIKE },
+            modifier=Modifier.padding(16.dp))
+        if(preferences.profile!="guest" && preferences.guestCount>0) {
+            TextButton(onClick={ memory.importGuest() }) { Text("Importar preferencias del invitado ("+preferences.guestCount+")") }
+        }
+        if(preferences.eligible) {
+            RadioAudioToggle("Sincronizar preferencias con Google Drive",
+                "Solo el mismo perfil y cuenta autorizada en Copia de seguridad. No sube historial ni credenciales.",
+                preferences.cloud) { memory.setCloud(it) }
+            if(preferences.cloud) TextButton(onClick={ memory.requestSync() }) { Text("Sincronizar ahora") }
+        }
+        if(syncMessage.isNotBlank()) Text(syncMessage,modifier=Modifier.padding(16.dp))
     }
     SettingsGroup(header = "Preferencias de audio",
         footer = "Los filtros solo se aplican a recomendaciones automáticas; no modifican la canción actual ni la cola manual.") {
-        if (!policy.externalEngine) RadioAudioToggle("Permitir videos en recomendaciones",
+        RadioAudioToggle("Permitir videos en recomendaciones",
             "Permite versiones de video si no hay audio equivalente.", policy.allowVideos) { update(policy.copy(allowVideos = it)) }
         RadioAudioToggle("Permitir versiones en vivo", "Incluye grabaciones identificadas como directos.",
             policy.allowLive) { update(policy.copy(allowLive = it)) }
@@ -36,7 +62,7 @@ internal fun SmartRadioAudioSettings() {
             policy.allowRemixes) { update(policy.copy(allowRemixes = it)) }
     }
     SettingsGroup(header = "Configuración recomendada") {
-        Text("Todo carga primero recomendaciones de oyentes y después combina ambos rankings. Similares y Por descubrir exigen afinidad adicional; Conocidas usa solo Listeners (no mide popularidad real). Por descubrir excluye el historial local. La radio repone recomendaciones mientras AutoPlay esté activo. La continuidad depende de la conexión y de las coincidencias válidas del catálogo.",
+        Text("Todo fusiona ambos motores; Similares prioriza afinidad; Conocidas combina relevancia nativa y oyentes; Por descubrir excluye el historial local. Los filtros de ambiente y populares aparecen solo si YouTube Music los ofrece. AutoPlay repone la cola mientras existan coincidencias válidas.",
             modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         TextButton(onClick = { update(SmartRadioAudioPolicy()) }, modifier = Modifier.fillMaxWidth()) {
             Text("Restablecer preferencias", color = MaterialTheme.colorScheme.onSurface)

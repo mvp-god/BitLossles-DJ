@@ -9,6 +9,10 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.stats.ListeningStats
 import com.music.bitchord.data.stats.ReplayPeriod
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.CancellationException
+import com.music.bitchord.data.RadioPreferenceMemory
 import kotlinx.coroutines.withContext
 import android.os.SystemClock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -55,7 +59,8 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
     private var initialized = false
     private var video = false
     private var relatedFallback = false
-    fun sourceLabel() = if (soundalikeActive) "Soundalike" else if (relatedFallback) "YouTube Music · radio relacionada" else "YouTube Music"
+    private var hybridLabel = "BitChord Intelligence"
+    fun sourceLabel() = if (soundalikeActive) hybridLabel else if (relatedFallback) "YouTube Music · radio relacionada" else "YouTube Music"
     private val used = LinkedHashMap<String, Song>()
     private val rejectedNative = HashSet<String>()
 
@@ -77,15 +82,35 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
     suspend fun tracks(existing: List<Song>, limit: Int, audioPolicy: SmartRadioAudioPolicy,
         quickStart: Boolean = false, current: Song = seed): List<Song> {
         if (limit <= 0) return emptyList()
-        soundalikeActive = nativeFilter == null && audioPolicy.externalEngine
-        if (soundalikeActive) {
-            val ratings = LikeState.overrides.value
-            val discovery = categoryId == "sa-discover" || mode == SmartRadioMode.DISCOVER
-            val known = if (discovery) ListeningStats.summary(ReplayPeriod.ALL_TIME).songs.map { it.song } else emptyList()
-            return soundalike.tracks(categoryId, mode, existing + used.values + known,
-                ratings.filterValues { it == LikeStatus.DISLIKE }.keys, limit, audioPolicy, quickStart, current)
+        soundalikeActive = audioPolicy.externalEngine
+        if (!soundalikeActive) {
+            if (SoundalikeCategories.isLocal(categoryId)) throw NativeRadioException("Cambia a Todo para usar la radio nativa.")
+            return nativeTracks(existing,limit,audioPolicy).filterNot(RadioPreferenceMemory::blocked)
         }
-        if (SoundalikeCategories.isLocal(categoryId)) throw NativeRadioException("Cambia a Todo para usar la radio nativa.")
+        val discovery = categoryId == "sa-discover" || mode == SmartRadioMode.DISCOVER
+        val known = if(discovery) ListeningStats.summary(ReplayPeriod.ALL_TIME).songs.map { it.song } else emptyList()
+        val protected = existing + used.values + known
+        val disliked = LikeState.overrides.value.filterValues { it == LikeStatus.DISLIKE }.keys
+        suspend fun safe(block:suspend ()->List<Song>):List<Song> = try { block() }
+            catch(e:CancellationException) { throw e } catch(_:Exception) { emptyList() }
+        val (native,similar) = supervisorScope {
+            val n=async { safe { withTimeoutOrNull(19000L) { nativeTracks(protected, maxOf(20,limit),audioPolicy) }.orEmpty() } }
+            val a=async { safe { withTimeoutOrNull(26000L) { soundalike.tracks(
+                if(nativeFilter!=null) "all" else categoryId, if(nativeFilter!=null) SmartRadioMode.ALL else mode,
+                protected,disliked,maxOf(20,limit),audioPolicy,quickStart,current) }.orEmpty() } }
+            n.await() to a.await()
+        }
+        hybridLabel = when {
+            native.isNotEmpty() && similar.isNotEmpty() -> "BitChord · YouTube Music + Soundalike"
+            native.isNotEmpty() -> "BitChord · YouTube Music (respaldo)"
+            similar.isNotEmpty() -> "BitChord · Soundalike (respaldo)"
+            else -> "BitChord · sin coincidencias"
+        }
+        return HybridRadioIntelligence.select(seed, native, similar, protected, disliked, categoryId,
+            audioPolicy,limit,nativeFilter!=null)
+    }
+
+    private suspend fun nativeTracks(existing: List<Song>,limit:Int,audioPolicy:SmartRadioAudioPolicy):List<Song> {
         val deadline = SystemClock.elapsedRealtime() + 30_000L
         fun remaining() = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
         suspend fun <T> request(maxMs: Long = 4000L, block: suspend () -> T): T? {
@@ -148,7 +173,7 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
                         continue
                     }
                 }
-                if (song.videoId in disliked || !audioPolicy.acceptsEdition(song)) continue
+                if (song.videoId in disliked || RadioPreferenceMemory.blocked(song) || !audioPolicy.acceptsEdition(song)) continue
                 val duplicate = withContext(Dispatchers.Default) {
                     (protected + selected).any { QueueBuilder.isSameRecording(it, song) }
                 }

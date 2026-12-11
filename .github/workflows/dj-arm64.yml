@@ -10,6 +10,7 @@ on:
       - feature/native-radio-v3
       - feature/dynamic-radio-v4
       - feature/soundalike-fusion-v5
+      - feature/triple-intelligence-v6
   workflow_dispatch:
 
 permissions:

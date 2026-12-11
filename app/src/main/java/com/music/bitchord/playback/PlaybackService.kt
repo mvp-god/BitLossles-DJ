@@ -1534,6 +1534,18 @@ class PlaybackService : MediaLibraryService() {
                     publishWidgetState()
                 }
         }
+        scope.launch {
+            com.music.bitchord.data.RadioPreferenceMemory.state.collectLatest {
+                val active = player ?: return@collectLatest
+                if (ListenTogether.state.value.inParty || speakers.active) return@collectLatest
+                // Only pending automatic suggestions; never delete manual or current tracks.
+                for (index in active.mediaItemCount - 1 downTo active.currentMediaItemIndex + 1) {
+                    val item = active.getMediaItemAt(index)
+                    if (item.fromAutoplay && com.music.bitchord.data.RadioPreferenceMemory.blocked(item.toSong()))
+                        active.removeMediaItem(index)
+                }
+            }
+        }
         // A device file's heart, liked from the app, the notification or a widget.
         scope.launch {
             OfflinePlaylists.liked
@@ -3912,7 +3924,7 @@ class PlaybackService : MediaLibraryService() {
         val localSoundalike = SoundalikeCategories.isLocal(categoryId)
         val endpoint = if (categoryId == "all" || localSoundalike) null else SmartRadioSession.endpoint(categoryId)
         if ((localSoundalike && !policy.externalEngine) ||
-            (categoryId != "all" && !localSoundalike && (policy.externalEngine || !sameAnchor || endpoint == null || prior?.nativeSeedId == null))) {
+            (categoryId != "all" && !localSoundalike && (!sameAnchor || endpoint == null || prior?.nativeSeedId == null))) {
             SmartRadioSession.message.value = "El filtro pertenece a otra estación. Vuelve a seleccionar una categoría."
             return false
         }
@@ -3955,7 +3967,7 @@ class PlaybackService : MediaLibraryService() {
             val protectedNow = (0 until current.mediaItemCount).filter {
                 more || it <= current.currentMediaItemIndex || !current.getMediaItemAt(it).fromAutoplay
             }.map { current.getMediaItemAt(it).toSong() }
-            val fresh = result.filterNot { song -> protectedNow.any { QueueBuilder.isSameRecording(it, song) } }
+            val fresh = result.filterNot { song -> com.music.bitchord.data.RadioPreferenceMemory.blocked(song) || protectedNow.any { QueueBuilder.isSameRecording(it, song) } }
             if (fresh.isEmpty()) {
                 SmartRadioSession.message.value = "No hay suficientes coincidencias; se conservó la cola."
                 return false
@@ -4077,7 +4089,7 @@ class PlaybackService : MediaLibraryService() {
         if (autoplaySeed == current.videoId) return
         autoplaySeed = current.videoId
         val stationGeneration = smartRadioGeneration
-        if (soundalikeEnabled && queuedAutoplay == 0) SmartRadioSession.message.value = "Buscando recomendaciones de Soundalike…"
+        if (soundalikeEnabled && queuedAutoplay == 0) SmartRadioSession.message.value = "Buscando recomendaciones inteligentes…"
         autoplayLoadJob = scope.launch {
             var quickStart = soundalikeEnabled && queuedAutoplay == 0 && needed > 0 && smartStation?.categoryId == "all"
             var remaining = if (quickStart) minOf(6, needed) else needed.coerceAtLeast(1)
@@ -4175,7 +4187,7 @@ class PlaybackService : MediaLibraryService() {
                             (latestPlayer.currentMediaItemIndex + 1 until latestPlayer.mediaItemCount)
                                 .count { latestPlayer.getMediaItemAt(it).fromAutoplay }
                         val fresh = resolved
-                            .filterNot { song -> queuedNow.any { QueueBuilder.isSameRecording(it, song) } }
+                            .filterNot { song -> com.music.bitchord.data.RadioPreferenceMemory.blocked(song) || queuedNow.any { QueueBuilder.isSameRecording(it, song) } }
                             .take(room.coerceAtLeast(0))
                         if (fresh.isNotEmpty()) {
                             latestPlayer.addMediaItems(fresh.map { it.toMediaItem() })

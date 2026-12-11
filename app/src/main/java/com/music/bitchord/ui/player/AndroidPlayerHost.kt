@@ -233,6 +233,28 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
             LyricsTranslation.RomanizationResult.Unavailable -> LyricsRomanizationResult.Unavailable
         }
 
+    @Composable
+    override fun RadioRatingControls(song: Song) {
+        val memory = com.music.bitchord.data.RadioPreferenceMemory
+        val snapshot by memory.state.collectAsStateWithLifecycle()
+        val status = remember(snapshot, song) { memory.rating(song) }
+        androidx.compose.foundation.layout.Row {
+            androidx.compose.material3.IconButton(onClick = {
+                memory.toggle(song,com.music.bitchord.data.model.LikeStatus.LIKE)
+            }) {
+                androidx.compose.material3.Icon(
+                    if(status==com.music.bitchord.data.model.LikeStatus.LIKE)
+                        com.music.bitchord.ui.icons.BitChordIcons.HeartFilled else com.music.bitchord.ui.icons.BitChordIcons.Heart,
+                    contentDescription="Me gusta para Smart Radio",tint=Color.White)
+            }
+            androidx.compose.material3.TextButton(onClick = {
+                memory.toggle(song,com.music.bitchord.data.model.LikeStatus.DISLIKE)
+            }) {
+                androidx.compose.material3.Text(if(status==com.music.bitchord.data.model.LikeStatus.DISLIKE) "👎 ✓" else "👎",color=Color.White)
+            }
+        }
+    }
+
     override fun showMessage(message: String) {
         main.post { Toast.makeText(app, message, Toast.LENGTH_SHORT).show() }
     }

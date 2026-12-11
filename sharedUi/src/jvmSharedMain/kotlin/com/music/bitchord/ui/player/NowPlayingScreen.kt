@@ -4286,6 +4286,7 @@ fun NowPlayingScreen(
                                     )
                                     Spacer(Modifier.width(8.dp))
                                 }
+                                PlayerPlatform.host.RadioRatingControls(song)
                                 // While the lyrics are up the menu glyph becomes the share
                                 // entry: the same pick mode a long-press on a line opens,
                                 // only on phones where a card can actually be made. While

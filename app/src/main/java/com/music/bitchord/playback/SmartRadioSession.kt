@@ -19,13 +19,26 @@ internal object SmartRadioSession {
         selectedCategory.value = "all"
     }
     fun showSoundalike(categoryId: String) {
-        endpoints = emptyMap()
-        categories.value = SoundalikeCategories.labels.toList()
-        selectedCategory.value = categoryId.takeIf { it in SoundalikeCategories.labels } ?: "all"
+        if (categories.value.none { SoundalikeCategories.isLocal(it.first) }) {
+            endpoints = emptyMap()
+            categories.value = SoundalikeCategories.labels.toList()
+        }
+        selectedCategory.value = categoryId.takeIf { id -> categories.value.any { it.first == id } } ?: "all"
     }
     fun publish(station: SmartRadioStation) {
         if (station.soundalikeActive) {
-            showSoundalike(station.categoryId)
+            val filters = station.nativeFilters.distinct()
+            if (filters != endpoints.values.toList()) {
+                epoch++
+                endpoints = filters.mapIndexed { i, filter -> "native-$epoch-$i" to filter }.toMap()
+            }
+            val base = SoundalikeCategories.labels.toList()
+            val extra = endpoints.filterValues { filter ->
+                val label = com.music.bitchord.playback.SmartRadioRanker.normalize(filter.label)
+                label in setOf("popular","populares","hits","fiesta","party","relax","chill","melancolicas","sad","tristes")
+            }.map { it.key to it.value.label }
+            categories.value = base + extra
+            selectedCategory.value = station.categoryId.takeIf { id -> categories.value.any { it.first == id } } ?: "all"
             return
         }
         if(station.categoryId != "all") {

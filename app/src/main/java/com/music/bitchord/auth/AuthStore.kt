@@ -97,6 +97,8 @@ class AuthStore(context: Context) {
     fun select(accountId: String, profileId: String?) {
         activeAccountId = accountId
         activeProfileId = profileId
+        com.music.bitchord.data.RadioPreferenceMemory.refresh()
+        com.music.bitchord.data.RadioPreferenceMemory.requestSync()
     }
 
     fun removeAccount(accountId: String): GoogleAccountSession? {
