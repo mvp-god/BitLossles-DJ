@@ -1,0 +1,5 @@
+# Hybrid radio and DJ simplification
+
+Last.fm track similarity and native YouTube Music station candidates are independently retrieved and merged by normalized title and artist. Reciprocal rank fusion rewards agreement. Last.fm genre, mood, popularity and catalogue checks still apply to both sources. Native continuation remains tied to the original seed. This is not an acoustic model: Embeat/Soundalike require separate deployment and validation; no external hosted endpoint is assumed. Without a key, the existing native mode is explicitly indicated. Last.fm outages preserve the queue; users can select the native mode.
+
+The DJ exposes only Android TTS and Fish Audio. The old ElevenLabs/OpenAI network branches and UI controls are removed. Legacy selection migrates to Fish only if configured, otherwise Android. Existing Fish credentials, cache, announcements and preferences are retained; obsolete stored secrets are not accessed or sent. Device testing and live-provider checks remain required.

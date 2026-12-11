@@ -31,10 +31,10 @@ internal fun SmartRadioAudioSettings() {
     }
     SettingsGroup(header = "Motor de recomendaciones",
         footer = "Last.fm recibe títulos y artistas para buscar recomendaciones. No necesita contraseña, sesión ni enviar tu historial. Si no hay clave configurada se usa el motor original; si Last.fm falla, no se sustituye silenciosamente su resultado.") {
-        RadioAudioToggle("Motor Last.fm (experimental)",
-            "Recomendaciones de canción a canción, género y catálogo. Desactívalo para usar el motor original.",
+        RadioAudioToggle("Motor híbrido Last.fm + YouTube Music (experimental)",
+            "Combina candidatos de ambas fuentes; prioriza coincidencias y verifica género y catálogo. Desactívalo para usar el motor original.",
             policy.externalEngine) { update(policy.copy(externalEngine = it)) }
-        Text(if (!policy.externalEngine) "Fuente: motor original" else if (savedKey.isBlank()) "Sin clave API · motor original provisional" else "Fuente: Last.fm · catálogo de BitChord",
+        Text(if (!policy.externalEngine) "Fuente: motor original" else if (savedKey.isBlank()) "Sin clave API · motor original provisional" else "Fuente: Last.fm + radio de YouTube Music · catálogo de BitChord",
             modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         OutlinedTextField(value = apiKey, onValueChange = { apiKey = it; connectionStatus = "" },
             label = { Text("Clave API de Last.fm") }, singleLine = true,

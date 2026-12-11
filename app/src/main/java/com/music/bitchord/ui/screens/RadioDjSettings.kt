@@ -44,8 +44,7 @@ internal fun RadioDjSettings() {
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    var apiVoice by remember(provider) { mutableStateOf(prefs.getString(provider + "_voice", if (provider == "openai") "alloy" else "").orEmpty()) }
-    var model by remember(provider) { mutableStateOf(prefs.getString(provider + "_model", if (provider == "openai") "tts-1" else "eleven_multilingual_v2").orEmpty()) }
+    var apiVoice by remember { mutableStateOf(prefs.getString("fish_voice", "").orEmpty()) }
     var apiKey by remember(provider) { mutableStateOf("") }
     DisposableEffect(context, open) {
         var active = true
@@ -58,8 +57,9 @@ internal fun RadioDjSettings() {
         onDispose { active = false; tts?.shutdown() }
     }
     fun saveApi() {
-        prefs.edit().putString(provider + "_voice", apiVoice.trim()).putString(provider + "_model", model.trim()).apply()
-        if (apiKey.isNotBlank()) { DjVoice.setKey(context, provider, apiKey.trim()); apiKey = "" }
+        if (provider != "fish") return
+        prefs.edit().putString("fish_voice", apiVoice.trim()).apply()
+        if (apiKey.isNotBlank()) { DjVoice.setKey(context, "fish", apiKey.trim()); apiKey = "" }
     }
     fun sample() {
         if (busy) return
@@ -75,7 +75,7 @@ internal fun RadioDjSettings() {
     }
     SettingsGroup(header = "Locutor FM", footer = "Anuncia las canciones en español. La mezcla requiere Bit-perfect desactivado y reproducción local; durante una transición audible espera a que termine.") {
         DjToggle("Habilitar", "Activar el locutor", enabled) { enabled = it; prefs.edit().putBoolean("enabled", it).apply() }
-        DjInfo("Información del módulo", "Integrado en BitChord · versión experimental 1.3")
+        DjInfo("Información del módulo", "Integrado en BitChord · versión 1.4")
         DjInfo("Estado", if (enabled) "Activado" else "Desactivado")
         DjInfo("Prueba de voz / servidor", status)
         DjInfo("Locución automática", automaticStatus)
@@ -93,20 +93,19 @@ internal fun RadioDjSettings() {
         DjToggle("Guardar frases de Fish Audio", "Hasta 32 MiB. El título y la hora usan una voz local española.", cache) { cache = it; prefs.edit().putBoolean("fishCache", it).apply() }
         DjToggle("Frases de DJ", "200 frases barajadas sin repetir hasta completar el ciclo.", phrases) { phrases = it; prefs.edit().putBoolean("phrasesEnabled", it).apply() }
     }
-    SettingsGroup(header = "Preferencias de voz", footer = "Las API reciben el texto del anuncio. Los fallos automáticos se muestran en el diagnóstico; no compartas tus claves.") {
+    SettingsGroup(header = "Preferencias de voz", footer = "Fish Audio recibe el texto del anuncio. El motor de Android funciona localmente. Los fallos automáticos se muestran en el diagnóstico.") {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("android" to "Motor de Android", "fish" to "Fish Audio · Español expresivo", "eleven" to "ElevenLabs", "openai" to "OpenAI").forEach { (id, label) ->
+            listOf("android" to "Motor de Android", "fish" to "Fish Audio · Español expresivo").forEach { (id, label) ->
                 if (provider == id) Button(onClick = {}, modifier = Modifier.fillMaxWidth()) { Text(label, color = MaterialTheme.colorScheme.onPrimary) }
                 else OutlinedButton(onClick = { if (!busy) { provider = id; prefs.edit().putString("provider", id).apply() } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(label, color = MaterialTheme.colorScheme.onSurface) }
             }
             if (provider == "android") {
                 OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) { Text(voiceId.ifBlank { "Elegir voz local" }, color = MaterialTheme.colorScheme.onSurface) }
             } else {
-                Text(if (provider == "fish") "Modelo s3-pro-free (sujeto a límites de uso)." else "La API puede consumir créditos de tu cuenta.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Modelo s3-pro-free (sujeto a límites de uso).", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(value = apiVoice, onValueChange = { apiVoice = it }, label = { Text("ID / nombre de voz") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                if (provider != "fish") OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Modelo") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("Nueva clave API (opcional)") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
-                OutlinedButton(onClick = { DjVoice.setKey(context, provider, null); apiKey = ""; status = "Clave eliminada" }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Quitar clave guardada", color = MaterialTheme.colorScheme.onSurface) }
+                OutlinedButton(onClick = { DjVoice.setKey(context, "fish", null); apiKey = ""; status = "Clave eliminada" }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Quitar clave guardada", color = MaterialTheme.colorScheme.onSurface) }
                 Button(onClick = { saveApi(); status = "Configuración guardada" }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Guardar y usar API", color = MaterialTheme.colorScheme.onPrimary) }
             }
             OutlinedButton(onClick = { sample() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Generando…" else "Probar voz", color = MaterialTheme.colorScheme.onSurface) }

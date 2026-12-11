@@ -108,10 +108,13 @@ internal object LastFmRadioRules {
             song.artistId.isNullOrBlank()||song.albumId.isNullOrBlank()||song.albumName.isNullOrBlank())return false
         return album.isNullOrBlank()||key(album)==key(song.albumName.orEmpty())
     }
+    /** Reciprocal-rank fusion, with consensus rewarded rather than a raw-score sum. */
+    fun consensus(fmRank:Int?, nativeRank:Int?):Double =
+        (fmRank?.let { 1.0/(20+it) } ?: 0.0) + (nativeRank?.let { .8/(20+it) } ?: 0.0)
     fun recognized(mode:SmartRadioMode,listeners:Long,plays:Long):Boolean =
         mode!=SmartRadioMode.SIMILAR || listeners>=1000L || plays>=10000L
 }
-private data class FmCandidate(val title:String,val artist:String,val score:Double,val plays:Long) {
+private data class FmCandidate(val title:String,val artist:String,val score:Double,val plays:Long, val nativeRank:Int?=null, val fmRank:Int?=null) {
     val id get()=LastFmRadioRules.key(artist)+"|"+LastFmRadioRules.key(title)
 }
 private data class FmInfo(val tags:List<String>,val album:String?,val listeners:Long,val plays:Long)
@@ -124,6 +127,10 @@ internal class LastFmRadioStation(private val seed:Song,private val mode:SmartRa
     private var seedGenres:Set<String>?=null
     private var originalArtists:Set<String> = emptySet()
     private var rootLoaded=false
+    private var nativeToken:String?=null
+    private val nativeVisited=HashSet<String>()
+    private var nativeLoaded=false
+    private var nativeRankOffset=0
     private var activeKey=""
     private fun tagNames(rows:List<JSONObject>)=rows.map { it.optString("name") }.filter { it.isNotBlank() }
     private suspend fun info(key:String,title:String,artist:String):FmInfo {
@@ -155,7 +162,10 @@ internal class LastFmRadioStation(private val seed:Song,private val mode:SmartRa
         for(row in ordered) {
             if(!root && LastFmRadioRules.key(row.artist) !in originalArtists)continue
             if(pending.size>=500)break
-            pending.putIfAbsent(row.id,row)
+            val old=pending[row.id]
+            if(old==null) pending[row.id]=row
+            else pending[row.id]=old.copy(score=maxOf(old.score,row.score),plays=maxOf(old.plays,row.plays),
+                nativeRank=old.nativeRank ?: row.nativeRank,fmRank=old.fmRank ?: row.fmRank)
         }
     }
     suspend fun tracks(key:String,existing:List<Song>,limit:Int,policy:SmartRadioAudioPolicy,known:List<Song>,liked:Set<String>,disliked:Set<String>):List<Song> {
@@ -163,6 +173,7 @@ internal class LastFmRadioStation(private val seed:Song,private val mode:SmartRa
         if(activeKey!=key) {
             activeKey=key;pending.clear();accepted.clear();rejected.clear();artistTags.clear();expanded.clear()
             seedGenres=null;originalArtists=emptySet();rootLoaded=false
+            nativeToken=null;nativeVisited.clear();nativeLoaded=false;nativeRankOffset=0
         }
         val deadline=SystemClock.elapsedRealtime()+30_000L
         val blocked=withContext(Dispatchers.Default) {
@@ -181,12 +192,36 @@ internal class LastFmRadioStation(private val seed:Song,private val mode:SmartRa
             val left=deadline-SystemClock.elapsedRealtime()
             return if(left>300L)withTimeoutOrNull(minOf(6500L,left)) { block() } else null
         }
+        // Independent candidate retrieval from the original station. It is an
+        // extra ranking signal, never permission to skip genre/catalogue checks.
+        suspend fun nativePage() {
+            if (nativeLoaded && (nativeToken==null || nativeToken in nativeVisited)) return
+            try {
+                val token=nativeToken
+                val page=timed {
+                    if (!nativeLoaded) {
+                        val id=youtubeSeedFor(seed) ?: return@timed null
+                        YtMusicRepository.radioPage(id,preferAudio=true).getOrNull()
+                    } else YtMusicRepository.radioMore(token!!,false,true).getOrNull()
+                } ?: return
+                if(token!=null)nativeVisited.add(token)
+                nativeToken=page.continuation
+                nativeLoaded=true
+                val rows=page.songs.filter { policy.acceptsEdition(it) }.mapIndexed { index,song ->
+                    FmCandidate(song.title,song.artist,0.0,0L,nativeRank=nativeRankOffset+index+1)
+                }
+                nativeRankOffset+=rows.size
+                add(rows,true)
+            } catch(e:CancellationException) { throw e }
+            catch(_:Exception) { /* Last.fm remains usable without this source. */ }
+        }
         if(!rootLoaded) {
             val rows=timed { similar(key,seed.title,seed.artist) } ?: throw LastFmRadioException("Last.fm tardó demasiado en responder.")
-            if(rows.isEmpty())throw LastFmRadioException("Last.fm no encontró canciones similares.")
             originalArtists=rows.map { LastFmRadioRules.key(it.artist) }.toSet()+LastFmRadioRules.key(seed.artist)
-            add(rows,true);rootLoaded=true
+            add(rows.mapIndexed { i,row -> row.copy(fmRank=i+1) },true);rootLoaded=true
         }
+        nativePage()
+        if(pending.isEmpty())throw LastFmRadioException("Los proveedores no encontraron canciones relacionadas.")
         if(seedGenres==null) {
             val track=try { timed { info(key,seed.title,seed.artist) } } catch(e:LastFmRadioException) { null }
             val g=LastFmRadioRules.genreTags(track?.tags.orEmpty())
@@ -196,12 +231,16 @@ internal class LastFmRadioStation(private val seed:Song,private val mode:SmartRa
         var attempts=0
         var expansions=0
         while(selected.size<limit&&SystemClock.elapsedRealtime()<deadline&&attempts<35) {
-            val candidate=pending.values.firstOrNull { it.id !in blocked && it.id !in accepted && it.id !in rejected }
+            val candidate=pending.values.asSequence().filter { it.id !in blocked && it.id !in accepted && it.id !in rejected }
+                .maxByOrNull { LastFmRadioRules.consensus(it.fmRank,it.nativeRank) + it.score * .01 + if(mode==SmartRadioMode.SIMILAR) kotlin.math.log10(1.0+it.plays.coerceAtLeast(0L))*.001 else 0.0 }
             if(candidate==null) {
                 if(expansions++>=2)break
+                val before=pending.size
+                nativePage()
+                if(pending.size>before)continue
                 val anchor=accepted.entries.firstOrNull { it.key !in expanded }?:break
                 val extra=timed { similar(key,anchor.value.title,anchor.value.artist) }?:break
-                expanded.add(anchor.key);add(extra,false);continue
+                expanded.add(anchor.key);add(extra.mapIndexed { i,row -> row.copy(fmRank=i+21) },false);continue
             }
             attempts++
             try {
