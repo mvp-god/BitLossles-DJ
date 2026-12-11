@@ -36,6 +36,14 @@ internal fun RadioDjSettings() {
     var voices by remember { mutableStateOf<List<String>>(emptyList()) }
     var status by remember { mutableStateOf(prefs.getString("lastStatus", "Sin prueba todavía").orEmpty()) }
     var busy by remember { mutableStateOf(false) }
+    var automaticStatus by remember { mutableStateOf(prefs.getString("automaticStatus", "Esperando reproducción").orEmpty()) }
+    DisposableEffect(prefs) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "automaticStatus") automaticStatus = prefs.getString(key, "").orEmpty()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     var apiVoice by remember(provider) { mutableStateOf(prefs.getString(provider + "_voice", if (provider == "openai") "alloy" else "").orEmpty()) }
     var model by remember(provider) { mutableStateOf(prefs.getString(provider + "_model", if (provider == "openai") "tts-1" else "eleven_multilingual_v2").orEmpty()) }
     var apiKey by remember(provider) { mutableStateOf("") }
@@ -65,11 +73,12 @@ internal fun RadioDjSettings() {
             finally { busy = false }
         }
     }
-    SettingsGroup(header = "Locutor FM", footer = "Anuncia las canciones en español sin interrumpir la cola.") {
+    SettingsGroup(header = "Locutor FM", footer = "Anuncia las canciones en español. La mezcla requiere Bit-perfect desactivado y reproducción local; durante una transición audible espera a que termine.") {
         DjToggle("Habilitar", "Activar el locutor", enabled) { enabled = it; prefs.edit().putBoolean("enabled", it).apply() }
-        DjInfo("Información del módulo", "Integrado en BitChord · versión experimental 1.2")
+        DjInfo("Información del módulo", "Integrado en BitChord · versión experimental 1.3")
         DjInfo("Estado", if (enabled) "Activado" else "Desactivado")
-        DjInfo("Diagnóstico", status)
+        DjInfo("Prueba de voz / servidor", status)
+        DjInfo("Locución automática", automaticStatus)
         TextButton(onClick = { sample() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Comprobar voz / servidor", color = MaterialTheme.colorScheme.onSurface) }
     }
     SettingsGroup(header = "Opciones") {
@@ -84,7 +93,7 @@ internal fun RadioDjSettings() {
         DjToggle("Guardar frases de Fish Audio", "Hasta 32 MiB. El título y la hora usan una voz local española.", cache) { cache = it; prefs.edit().putBoolean("fishCache", it).apply() }
         DjToggle("Frases de DJ", "200 frases barajadas sin repetir hasta completar el ciclo.", phrases) { phrases = it; prefs.edit().putBoolean("phrasesEnabled", it).apply() }
     }
-    SettingsGroup(header = "Preferencias de voz", footer = "Las API reciben el texto del anuncio. Si fallan se omite la locución. No compartas tus claves.") {
+    SettingsGroup(header = "Preferencias de voz", footer = "Las API reciben el texto del anuncio. Los fallos automáticos se muestran en el diagnóstico; no compartas tus claves.") {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("android" to "Motor de Android", "fish" to "Fish Audio · Español expresivo", "eleven" to "ElevenLabs", "openai" to "OpenAI").forEach { (id, label) ->
                 if (provider == id) Button(onClick = {}, modifier = Modifier.fillMaxWidth()) { Text(label, color = MaterialTheme.colorScheme.onPrimary) }

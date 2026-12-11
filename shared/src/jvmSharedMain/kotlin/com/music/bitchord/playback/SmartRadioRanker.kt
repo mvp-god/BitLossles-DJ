@@ -51,18 +51,13 @@ object SmartRadioRanker {
     /** Category evidence is an intersection, never an unrelated fallback. */
     fun select(mode: SmartRadioMode, seed: Song, existing: List<Song>, related: List<Song>,
                known: List<Song>, likedIds: Set<String>, dislikedIds: Set<String>,
-               popular: List<Song>, limit: Int, preferVideos: Boolean = false,
+               limit: Int, preferVideos: Boolean = false,
                moodEvidence: List<Song> = emptyList(), serverFiltered: Boolean = false,
                audioPolicy: SmartRadioAudioPolicy? = null): List<Song> {
         val protected = RecordingIndex(existing + seed)
         val allowed = related.filterNot { it.videoId in dislikedIds || protected.contains(it) || audioPolicy?.acceptsEdition(it) == false }
         val chosen = when {
             serverFiltered -> allowed
-            mode == SmartRadioMode.POPULAR -> {
-                val index = RecordingIndex(popular)
-                allowed.map { it to index.rank(it) }.filter { it.second != Int.MAX_VALUE }
-                    .sortedBy { it.second }.map { it.first }
-            }
             mode.isMood -> {
                 val index = RecordingIndex(moodEvidence)
                 allowed.filter(index::contains)

@@ -10,3 +10,6 @@ Independent persisted settings for studio preference, music videos, live edition
 
 ## Popular quality patch
 Dedicated bounded Populares pipeline. Uses original-radio evidence, original artist's explicit genre hints and genre-hit playlist titles; validates playlist overlap before admission. If no genre evidence, conservatively uses seed artist's top songs only. Audio pairs requested up front; counts playable results, expands short batches and retains existing settings. Genre and popularity are metadata estimates, not verified acoustic labels or global charts.
+
+## Simplified radio and FM recovery
+Populares removed from UI, enum, engine and tests. Six modes remain. FM announcement eligibility is tracked by queue entry; failed or interrupted synthesis can retry, and separate automatic diagnostic reports blocking conditions including bit-perfect. No automatic change to bit-perfect settings.

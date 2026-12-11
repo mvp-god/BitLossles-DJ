@@ -2,7 +2,6 @@ package com.music.bitchord.data.model
 
 enum class SmartRadioMode(val label: String, val sourceLabels: Set<String>) {
     ALL("Todas", emptySet()),
-    POPULAR("Populares", setOf("popular", "populares", "popular music", "top songs", "exitos")),
     DISCOVER("Por descubrir", setOf("discover", "discovery", "por descubrir", "descubrir", "discover new music", "unfamiliar", "new music")),
     SIMILAR("Similares", setOf("similar", "similares", "related", "relacionadas")),
     PARTY("Fiesta", setOf("party", "fiesta", "fiestas", "party music", "para fiestas")),

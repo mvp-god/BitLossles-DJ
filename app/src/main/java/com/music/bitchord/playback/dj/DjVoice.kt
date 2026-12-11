@@ -201,9 +201,9 @@ internal object DjVoice {
                                 } }.getOrNull()
                             }
                             mp.setVolume(1f, 1f)
-                            onStart()
                             mp.playbackParams = PlaybackParams().setSpeed(speed(context)).setPitch(1f)
                             mp.start()
+                            onStart()
                         } catch (e: Exception) {
                             if (continuation.isActive) continuation.resumeWithException(e)
                         }

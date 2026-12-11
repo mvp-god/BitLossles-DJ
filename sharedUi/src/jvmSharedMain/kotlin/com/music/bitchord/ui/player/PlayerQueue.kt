@@ -684,7 +684,6 @@ internal fun InlineQueue(
                                 }
                             }
                             if (smartRadioBusy || smartRadioMessage.isNotBlank()) Text(smartRadioMessage, color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodySmall)
-                            if (smartRadioMode == com.music.bitchord.data.model.SmartRadioMode.POPULAR) Text("Populares relacionadas con la radio", color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }

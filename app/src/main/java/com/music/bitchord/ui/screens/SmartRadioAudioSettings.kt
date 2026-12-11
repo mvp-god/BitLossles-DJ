@@ -19,7 +19,7 @@ internal fun SmartRadioAudioSettings() {
         SmartRadioAudioPreferences.save(context, value)
     }
     SettingsGroup(header = "Preferencias de audio",
-        footer = "Se aplican a las próximas recomendaciones personales de las siete categorías. Para renovar la cola actual, vuelve a elegir el filtro. No modifican la canción que está sonando ni las canciones añadidas manualmente.") {
+        footer = "Se aplican a las próximas recomendaciones personales de las seis categorías. Para renovar la cola actual, vuelve a elegir el filtro. No modifican la canción que está sonando ni las canciones añadidas manualmente.") {
         RadioAudioToggle("Priorizar versiones de estudio",
             "Prefiere las grabaciones del catálogo y busca el audio equivalente si recibe un video. Evita covers identificados.",
             policy.preferStudio) { update(policy.copy(preferStudio = it)) }

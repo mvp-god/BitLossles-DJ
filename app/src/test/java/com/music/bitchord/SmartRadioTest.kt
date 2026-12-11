@@ -13,10 +13,9 @@ class SmartRadioTest {
     private val b = s("b")
     private val rock = s("rock")
     private fun pick(mode: SmartRadioMode, evidence: List<Song>, existing: List<Song> = emptyList(), known: List<Song> = emptyList()) =
-        SmartRadioRanker.select(mode, seed, existing, listOf(a,b), known, emptySet(), emptySet(), evidence, 20, moodEvidence=evidence)
-    @Test fun removesKnownCategory() { assertFalse(SmartRadioMode.entries.any { it.name == "KNOWN" }) }
+        SmartRadioRanker.select(mode, seed, existing, listOf(a,b), known, emptySet(), emptySet(), 20, moodEvidence=evidence)
+    @Test fun removesInconsistentCategories() { assertEquals(listOf("ALL","DISCOVER","SIMILAR","PARTY","RELAX","SAD"), SmartRadioMode.entries.map { it.name }) }
     @Test fun discoveryNeverImportsHistory() { assertEquals(listOf(b), pick(SmartRadioMode.DISCOVER, emptyList(), known=listOf(a,rock))) }
-    @Test fun popularityRequiresRadioMembership() { assertEquals(listOf(b), pick(SmartRadioMode.POPULAR,listOf(rock,b))) }
     @Test fun moodRequiresBothSources() {
         for (mode in listOf(SmartRadioMode.PARTY,SmartRadioMode.RELAX,SmartRadioMode.SAD)) {
             assertEquals(listOf(b), pick(mode,listOf(rock,b)))
@@ -33,7 +32,7 @@ class SmartRadioTest {
         val video = s("video", "B, A", "Tema (Official Video)")
         val other = s("other", "C", "Tema")
         val result = SmartRadioRanker.select(SmartRadioMode.SAD, seed, emptyList(),
-            listOf(video, other), emptyList(), emptySet(), emptySet(), emptyList(), 20,
+            listOf(video, other), emptyList(), emptySet(), emptySet(), 20,
             moodEvidence = listOf(audio))
         assertEquals(listOf(video), result)
     }
@@ -41,7 +40,7 @@ class SmartRadioTest {
         val candidates = (0 until 1000).map { s("candidate$it", "artist$it", "song$it") }
         val mood = (0 until 4000).map { s("mood$it", "artist$it", "song$it") }
         val result = SmartRadioRanker.select(SmartRadioMode.SAD, seed, candidates.take(10),
-            candidates, emptyList(), emptySet(), emptySet(), emptyList(), 20, moodEvidence = mood)
+            candidates, emptyList(), emptySet(), emptySet(), 20, moodEvidence = mood)
         assertEquals(candidates.drop(10).take(20), result)
     }
     @Test fun pendingTargetIsBounded() {

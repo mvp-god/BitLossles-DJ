@@ -1440,7 +1440,22 @@ class PlaybackService : MediaLibraryService() {
         radioDj = com.music.bitchord.playback.dj.RadioDj(this)
         radioDjJob = scope.launch {
             while (true) {
-                runCatching { radioDj?.tick(player, !speakers.active && !ListenTogether.state.value.inParty && AppSettings.bitPerfectMode.value == BitPerfectMode.OFF && crossfade?.isTransitioning() != true && versionSwapJob?.isActive != true) }
+                val blocked = when {
+                    speakers.active -> "Salida remota (Cast)"
+                    ListenTogether.state.value.inParty -> "Escucha compartida"
+                    AppSettings.bitPerfectMode.value != BitPerfectMode.OFF -> "Bit-perfect activo: desactívalo para mezclar voz y música"
+                    crossfade?.isDjAudioBusy() == true -> "Esperando fin de mezcla AutoMix"
+                    versionSwapJob?.isActive == true -> "Esperando cambio de fuente"
+                    else -> null
+                }
+                try {
+                    val raw = player
+                    radioDj?.tick(raw, raw?.currentMediaItem?.queueEntryId, blocked)
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) {
+                    android.util.Log.w("RadioDj", "Automatic trigger failed", e)
+                    radioDj?.reportFailure(e.javaClass.simpleName)
+                }
                 delay(250L)
             }
         }
@@ -3928,8 +3943,8 @@ class PlaybackService : MediaLibraryService() {
             if (AppSettings.dontRepeatSuggestions.value) sessionSongHistory += fresh
             val pending = (current.currentMediaItemIndex + 1 until current.mediaItemCount)
                 .count { current.getMediaItemAt(it).fromAutoplay }
-            // A partial initial popular batch should not latch the loader shut.
-            autoplaySeed = if (mode == com.music.bitchord.data.model.SmartRadioMode.POPULAR && pending < target) null else seed.videoId
+            // A partial batch should be eligible for an automatic top-up.
+            autoplaySeed = if (pending < target) null else seed.videoId
             saveQueueSnapshotImmediately(current)
             refreshCustomLayouts()
             SmartRadioSession.message.value = "$pending recomendaciones · ${mode.label}"
@@ -4112,10 +4127,10 @@ class PlaybackService : MediaLibraryService() {
                         if (fresh.isNotEmpty()) {
                             latestPlayer.addMediaItems(fresh.map { it.toMediaItem() })
                             station?.markQueued(fresh)
-                            if (station?.mode == com.music.bitchord.data.model.SmartRadioMode.POPULAR) {
+                            if (station != null) {
                                 val pending = (latestPlayer.currentMediaItemIndex + 1 until latestPlayer.mediaItemCount)
                                     .count { latestPlayer.getMediaItemAt(it).fromAutoplay }
-                                SmartRadioSession.message.value = "$pending recomendaciones · Populares"
+                                SmartRadioSession.message.value = "$pending recomendaciones · ${station.mode.label}"
                             }
                         }
                     }
@@ -4530,7 +4545,6 @@ class PlaybackService : MediaLibraryService() {
         alreadyAudible: Boolean = false,
     ) {
         val exoPlayer = player ?: return
-        radioDj?.onTrackChanged()
         syncBoundedContextCursor(exoPlayer, mediaItem)
         if (boundedContextWindow != null && !ListenTogether.state.value.inParty) {
             saveBoundedContextSnapshot(exoPlayer)

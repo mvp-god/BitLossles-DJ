@@ -646,6 +646,9 @@ class CrossfadeController(
      */
     fun isTransitioning(): Boolean = phase != Phase.IDLE
 
+    /** Silent standby preparation is not an audible crossfade. */
+    fun isDjAudioBusy(): Boolean = phase != Phase.IDLE && phase != Phase.ARMING
+
     /** Applies the listener's speed without exposing AudioTrack's parameter-change click. */
     fun applyPlaybackSpeed(speed: Float) {
         if (isTransitioning()) return

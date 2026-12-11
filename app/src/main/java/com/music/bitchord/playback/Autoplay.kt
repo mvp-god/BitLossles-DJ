@@ -113,7 +113,7 @@ suspend fun loadAutoplayTracks(
     } else {
         val ranked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             SmartRadioRanker.select(com.music.bitchord.data.model.SmartRadioMode.ALL, seedSong, existing, related,
-                emptyList(), emptySet(), emptySet(), emptyList(), limit + 8, videos, audioPolicy = audioPolicy)
+                emptyList(), emptySet(), emptySet(), limit + 8, videos, audioPolicy = audioPolicy)
         }
         val deadline = android.os.SystemClock.elapsedRealtime() + 5000L
         audioPolicy.prepare(existing + seedSong, ranked, limit) { song ->
