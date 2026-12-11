@@ -55,7 +55,7 @@ internal class SmartRadioFamily(private val seed:Song) {
     private data class PageKey(val seedId:String,val filter:InnertubeParser.RadioFilter?,val video:Boolean,val audio:Boolean)
     private data class TimedPage(val time:Long,val page:InnertubeParser.RadioPage)
     private val pages=LinkedHashMap<PageKey,TimedPage>()
-    private data class PreviewKey(val mode:SmartRadioMode,val category:String,val policy:SmartRadioAudioPolicy)
+    private data class PreviewKey(val mode:SmartRadioMode,val category:String,val policy:SmartRadioAudioPolicy,val stamp:AdaptiveCacheStamp)
     private data class TimedPreview(val time:Long,val songs:List<Song>)
     private val previews=LinkedHashMap<PreviewKey,TimedPreview>()
     suspend fun page(seedId:String,filter:InnertubeParser.RadioFilter?,video:Boolean,audio:Boolean,
@@ -71,15 +71,15 @@ internal class SmartRadioFamily(private val seed:Song) {
         }
         return value
     }
-    fun preview(mode:SmartRadioMode,category:String,policy:SmartRadioAudioPolicy):List<Song> =
-        previews[PreviewKey(mode,category,policy)]?.takeIf {
+    fun preview(mode:SmartRadioMode,category:String,policy:SmartRadioAudioPolicy,stamp:AdaptiveCacheStamp):List<Song> =
+        previews[PreviewKey(mode,category,policy,stamp)]?.takeIf {
             SystemClock.elapsedRealtime()-it.time<300_000L
         }?.songs.orEmpty()
-    fun remember(mode:SmartRadioMode,category:String,policy:SmartRadioAudioPolicy,songs:List<Song>) {
-        if(songs.isEmpty()) return
-        val k=PreviewKey(mode,category,policy)
+    fun remember(mode:SmartRadioMode,category:String,policy:SmartRadioAudioPolicy,songs:List<Song>,stamp:AdaptiveCacheStamp) {
+        if(songs.isEmpty() || stamp!=NeuralRadioMemory.cacheStamp()) return
+        val k=PreviewKey(mode,category,policy,stamp)
         val combined=ArrayList<Song>()
-        for(song in preview(mode,category,policy)+songs) {
+        for(song in songs+preview(mode,category,policy,stamp)) {
             if(combined.none { QueueBuilder.isSameRecording(it,song) }) combined.add(song)
             if(combined.size>=60) break
         }
@@ -150,8 +150,9 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
         val known = if(discovery) ListeningStats.summary(ReplayPeriod.ALL_TIME).songs.map { it.song } else emptyList()
         val protected = existing + used.values + known
         val disliked = LikeState.overrides.value.filterValues { it == LikeStatus.DISLIKE }.keys
+        val stamp=NeuralRadioMemory.cacheStamp()
         if(quickStart) {
-            val cached=family.preview(mode,categoryId,audioPolicy).filter { song ->
+            val cached=family.preview(mode,categoryId,audioPolicy,stamp).filter { song ->
                 song.videoId !in disliked && !RadioPreferenceMemory.blocked(song) &&
                     audioPolicy.acceptsEdition(song) && (audioPolicy.allowVideos || !audioPolicy.isVideo(song)) &&
                     protected.none { QueueBuilder.isSameRecording(it,song) } &&
@@ -173,7 +174,7 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
                 val ready=HybridRadioIntelligence.select(seed,family.roots(),warm,protected,disliked,
                     categoryId,audioPolicy,limit,false,true,false,metadataLookup=false)
                 if(ready.size>=minOf(4,limit)) {
-                    family.remember(mode,categoryId,audioPolicy,ready)
+                    family.remember(mode,categoryId,audioPolicy,ready,stamp)
                     hybridLabel="BitChord · reserva local"
                     return ready
                 }
@@ -204,7 +205,7 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
         }
         val selected=HybridRadioIntelligence.select(seed, native, similar, protected, disliked, categoryId,
             audioPolicy,limit,nativeFilter!=null,quickStart,appliedNativeCategory)
-        family.remember(mode,categoryId,audioPolicy,selected)
+        family.remember(mode,categoryId,audioPolicy,selected,stamp)
         android.util.Log.i("SmartRadio","category=$categoryId native=${native.size} soundalike=${similar.size} accepted=${selected.size} strict=${audioPolicy.strictGenre}")
         return selected
     }
