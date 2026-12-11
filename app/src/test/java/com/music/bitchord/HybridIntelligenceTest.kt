@@ -1,6 +1,7 @@
 package com.music.bitchord
 
 import com.music.bitchord.data.RadioPreferenceMemory
+import com.music.bitchord.data.RadioPreferenceMerge
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.playback.HybridRadioIntelligence
 import com.music.bitchord.playback.RadioQualityRules
@@ -23,7 +24,17 @@ class HybridIntelligenceTest {
     @Test fun neutralTombstoneWinsOverStaleDislike() {
         val old=RadioPreferenceMemory.Entry("k","v",LikeStatus.DISLIKE,1,"a")
         val newer=old.copy(status=LikeStatus.INDIFFERENT,time=2,origin="b")
-        assertEquals(newer,RadioPreferenceMemory.merge(mapOf("k" to old),mapOf("k" to newer))["k"])
-        assertEquals(newer,RadioPreferenceMemory.merge(mapOf("k" to newer),mapOf("k" to old))["k"])
+        assertEquals(newer,RadioPreferenceMerge.merge(mapOf("k" to old),mapOf("k" to newer))["k"])
+        assertEquals(newer,RadioPreferenceMerge.merge(mapOf("k" to newer),mapOf("k" to old))["k"])
     }
+    @Test fun equalTimeConflictIsDeterministicAndIndependentRatingsSurvive() {
+        val a=RadioPreferenceMemory.Entry("k","v",LikeStatus.DISLIKE,5,"a")
+        val b=a.copy(status=LikeStatus.LIKE,origin="b")
+        val other=a.copy(key="other",videoId="other")
+        val left=mapOf("k" to a,"other" to other)
+        val right=mapOf("k" to b)
+        assertEquals(mapOf("k" to b,"other" to other),RadioPreferenceMerge.merge(left,right))
+        assertEquals(RadioPreferenceMerge.merge(left,right),RadioPreferenceMerge.merge(right,left))
+    }
+
 }

@@ -35,7 +35,7 @@ internal object RadioPreferenceMemory {
     val message=_message.asStateFlow()
     private var app:Context?=null
     private lateinit var prefs:SharedPreferences
-    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    private val scope by lazy { CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate) }
     private val syncLock=Mutex()
     private var scheduled:Job?=null
     private fun hash(s:String)=MessageDigest.getInstance("SHA-256").digest(s.toByteArray())
@@ -158,10 +158,10 @@ internal object RadioPreferenceMemory {
                             }
                             out.toString("UTF-8")
                         }
-                        remote=merge(remote,decode(raw))
+                        remote=RadioPreferenceMerge.merge(remote,decode(raw))
                     }
                     if(profile()!=p || !enabled(p.key) || DriveBackup.settings.value.account!=account) return@withLock
-                    val combined=merge(read(p.key),remote)
+                    val combined=RadioPreferenceMerge.merge(read(p.key),remote)
                     write(p.key,combined)
                     refresh()
                     val own=device()
@@ -178,15 +178,6 @@ internal object RadioPreferenceMemory {
             } catch(e:CancellationException) { throw e }
             catch(_:Exception) { _message.value="Sincronización pendiente; tus preferencias siguen guardadas en el dispositivo." }
         }
-    }
-    fun merge(a:Map<String,Entry>,b:Map<String,Entry>):Map<String,Entry> {
-        val result=a.toMutableMap()
-        for((key,value) in b) {
-            val previous=result[key]
-            if(previous==null || value.time>previous.time || (value.time==previous.time && value.origin>previous.origin))
-                result[key]=value
-        }
-        return result
     }
     private fun encode(entries:Map<String,Entry>)=JSONArray().apply {
         for(e in entries.values) put(JSONObject().put("key",e.key).put("id",e.videoId)
