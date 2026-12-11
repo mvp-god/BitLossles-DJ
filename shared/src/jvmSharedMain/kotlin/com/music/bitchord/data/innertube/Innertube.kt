@@ -648,6 +648,14 @@ object Innertube {
         endpoint = "next", query = mapOf("ctoken" to token, "continuation" to token, "type" to "next"),
     ) { put("continuation", token) }
 
+    suspend fun nextRadioEndpoint(videoId:String,playlistId:String?=null,params:String?=null):JsonObject =
+        postMusic("next") {
+            put("videoId",videoId)
+            playlistId?.let { put("playlistId",it) }
+            params?.let { put("params",it) }
+            put("isAudioOnly",true)
+        }
+
     suspend fun next(videoId: String): JsonObject = postMusic("next") {
         put("videoId", videoId)
         put("playlistId", "RDAMVM$videoId")

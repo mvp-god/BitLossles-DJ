@@ -10,7 +10,7 @@ data class SmartRadioAudioPolicy(
     val allowVideos: Boolean = false,
     val allowLive: Boolean = false,
     val allowRemixes: Boolean = false,
-    val externalEngine: Boolean = true,
+    val externalEngine: Boolean = false,
 ) {
     fun isVideo(song: Song): Boolean = song.isVideo || VIDEO.containsMatchIn(song.title)
     fun acceptsEdition(song: Song): Boolean =

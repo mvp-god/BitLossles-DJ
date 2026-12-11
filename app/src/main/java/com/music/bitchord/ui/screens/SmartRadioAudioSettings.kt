@@ -30,11 +30,11 @@ internal fun SmartRadioAudioSettings() {
         SmartRadioAudioPreferences.save(context, value)
     }
     SettingsGroup(header = "Motor de recomendaciones",
-        footer = "Last.fm recibe títulos y artistas para buscar recomendaciones. No necesita contraseña, sesión ni enviar tu historial. Si no hay clave configurada se usa el motor original; si Last.fm falla, no se sustituye silenciosamente su resultado.") {
-        RadioAudioToggle("Motor híbrido Last.fm + YouTube Music (experimental)",
-            "Combina candidatos de ambas fuentes; prioriza coincidencias y verifica género y catálogo. Desactívalo para usar el motor original.",
+        footer = "La radio nativa consulta las recomendaciones de YouTube Music y conserva su orden. Last.fm es opcional y recibe títulos y artistas solo cuando se selecciona y tiene una clave.") {
+        RadioAudioToggle("Usar Last.fm como alternativa (experimental)",
+            "Desactivado: radio nativa de YouTube Music, sin clave adicional ni filtros de playlists artificiales.",
             policy.externalEngine) { update(policy.copy(externalEngine = it)) }
-        Text(if (!policy.externalEngine) "Fuente: motor original" else if (savedKey.isBlank()) "Sin clave API · motor original provisional" else "Fuente: Last.fm + radio de YouTube Music · catálogo de BitChord",
+        Text(if (!policy.externalEngine) "Fuente: YouTube Music · radio nativa" else if (savedKey.isBlank()) "Sin clave API · radio nativa de YouTube Music" else "Fuente: Last.fm + radio de YouTube Music · catálogo de BitChord",
             modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         OutlinedTextField(value = apiKey, onValueChange = { apiKey = it; connectionStatus = "" },
             label = { Text("Clave API de Last.fm") }, singleLine = true,
@@ -64,7 +64,7 @@ internal fun SmartRadioAudioSettings() {
     SettingsGroup(header = "Preferencias de audio",
         footer = "La preferencia general de música sin video se configura en las preferencias de contenido de BitChord. Aquí solo quedan los filtros de recomendaciones. No cambia la canción actual ni la cola manual.") {
         if (!policy.externalEngine || savedKey.isBlank()) RadioAudioToggle("Permitir videos en recomendaciones",
-            "El motor original puede incluir videos; el nuevo motor requiere una pista de catálogo con álbum y artista identificados.",
+            "Permite versiones de video si no hay una grabación de audio equivalente.",
             policy.allowVideos) { update(policy.copy(allowVideos = it)) }
         RadioAudioToggle("Permitir versiones en vivo",
             "Incluye grabaciones identificadas como conciertos o directos.",
@@ -74,7 +74,7 @@ internal fun SmartRadioAudioSettings() {
             policy.allowRemixes) { update(policy.copy(allowRemixes = it)) }
     }
     SettingsGroup(header = "Configuración recomendada") {
-        Text("Se verifica título, artista y datos de álbum del catálogo; si Last.fm informa un álbum, se exige coincidencia. No es una prueba de autoría o de audio lossless.",
+        Text("Los filtros de ambiente solo funcionan cuando YouTube Music los ofrece para la canción. Similares usa la radio relacionada si no existe un filtro específico. No se puede garantizar que todos los resultados sean grabaciones originales.",
             modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         TextButton(onClick = { update(SmartRadioAudioPolicy()) }, modifier = Modifier.fillMaxWidth()) {
             Text("Restablecer preferencias", color = MaterialTheme.colorScheme.onSurface)

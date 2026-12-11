@@ -10,11 +10,11 @@ internal object SmartRadioAudioPreferences {
             allowVideos = it.getBoolean("allowVideos", false),
             allowLive = it.getBoolean("allowLive", false),
             allowRemixes = it.getBoolean("allowRemixes", false),
-            externalEngine = it.getBoolean("externalEngine", true),
+            externalEngine = it.getBoolean("radio_v3_lastfm_opt_in", false),
         )
     }
     fun save(context: Context, value: SmartRadioAudioPolicy) {
-        prefs(context).edit().remove("preferStudio").putBoolean("externalEngine", value.externalEngine)
+        prefs(context).edit().remove("preferStudio").putBoolean("radio_v3_lastfm_opt_in", value.externalEngine)
             .putBoolean("allowVideos", value.allowVideos).putBoolean("allowLive", value.allowLive)
             .putBoolean("allowRemixes", value.allowRemixes).apply()
     }

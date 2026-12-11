@@ -658,10 +658,17 @@ object YtMusicRepository {
             InnertubeParser.parseRadioPage(Innertube.next(videoId), preferVideo, preferAudio)
         }
 
+    /** Watch-radio first, explicit mix only when the response has no successors. */
+    suspend fun classicRadioPage(videoId:String, preferVideo:Boolean=false, preferAudio:Boolean=false):Result<InnertubeParser.RadioPage> =
+        call("classicRadio:$videoId") {
+            val first=InnertubeParser.parseRadioPage(Innertube.nextRadioEndpoint(videoId),preferVideo,preferAudio)
+            if(first.songs.any { it.videoId!=videoId } || first.continuation!=null) first
+            else InnertubeParser.parseRadioPage(Innertube.next(videoId),preferVideo,preferAudio)
+        }
+
     suspend fun radioFilteredPage(videoId: String, filter: InnertubeParser.RadioFilter, preferVideo: Boolean, preferAudio: Boolean = false): Result<InnertubeParser.RadioPage> =
         call("radioFiltered:$videoId:${filter.label}") {
-            InnertubeParser.parseRadioPage(Innertube.nextPlaylist(filter.playlistId ?: "RDAMVM$videoId",
-                filter.videoId ?: videoId, filter.params), preferVideo, preferAudio)
+            InnertubeParser.parseRadioPage(Innertube.nextRadioEndpoint(filter.videoId ?: videoId, filter.playlistId, filter.params), preferVideo, preferAudio)
         }
 
     suspend fun radioMore(token: String, preferVideo: Boolean, preferAudio: Boolean = false): Result<InnertubeParser.RadioPage> =

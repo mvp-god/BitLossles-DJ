@@ -102,7 +102,7 @@ suspend fun loadAutoplayTracks(
     limit: Int = MAX_QUEUED_AUTOPLAY,
     audioPolicy: SmartRadioAudioPolicy? = null,
 ): Result<List<Song>> {
-    if (audioPolicy?.externalEngine == true) {
+    if (audioPolicy != null) {
         return try {
             val station = SmartRadioStation(seedSong, com.music.bitchord.data.model.SmartRadioMode.ALL)
             val rows = kotlinx.coroutines.withTimeoutOrNull(40_000L) { station.tracks(existing,limit,audioPolicy) }.orEmpty()
@@ -117,24 +117,9 @@ suspend fun loadAutoplayTracks(
     val seed = youtubeSeedFor(seedSong) ?: return Result.success(emptyList())
     // A music video plays on with music videos, as YouTube Music does — unless
     // they would only be converted again, when the station's songs are the answer.
-    val videos = seedSong.isVideo && seed == seedSong.videoId && !MusicOnlyPlayback.isActive() &&
-        (audioPolicy == null || (!audioPolicy.preferStudio && audioPolicy.allowVideos))
+    val videos = seedSong.isVideo && seed == seedSong.videoId && !MusicOnlyPlayback.isActive()
     val related = YtMusicRepository.radio(seed, preferVideo = videos).getOrElse { return Result.failure(it) }
-    val extra = if (audioPolicy == null) {
-        QueueBuilder.extend(existing, related, limit, preferVideos = videos)
-    } else {
-        val ranked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            SmartRadioRanker.select(com.music.bitchord.data.model.SmartRadioMode.ALL, seedSong, existing, related,
-                emptyList(), emptySet(), emptySet(), limit + 8, videos, audioPolicy = audioPolicy)
-        }
-        val deadline = android.os.SystemClock.elapsedRealtime() + 5000L
-        audioPolicy.prepare(existing + seedSong, ranked, limit) { song ->
-            YtMusicRepository.cachedAudioVersion(song.videoId) ?: run {
-                val budget = minOf(1800L, deadline - android.os.SystemClock.elapsedRealtime())
-                if (budget > 0L) kotlinx.coroutines.withTimeoutOrNull(budget) { YtMusicRepository.resolveAudio(song) } else null
-            }
-        }
-    }
+    val extra = QueueBuilder.extend(existing, related, limit, preferVideos = videos)
     if (extra.isEmpty()) return Result.success(emptyList())
 
     return Result.success(extra.map {
