@@ -206,19 +206,26 @@ internal class SoundalikeRadioStation(private val seed:Song) {
             val left=deadline-SystemClock.elapsedRealtime()
             return if(left>2200L) withTimeoutOrNull(minOf(if(quickStart) 5500L else 10000L,left-1500L)) { fetch(kind) } else null
         }
+        // Reuse resolved catalogue tracks across categories. Main gets the
+        // first request in similarity/discovery, not the Listeners-only fast path.
+        if((id=="sa-similar" || id=="sa-discover") && main==null) {
+            try { main=boundedFetch("main") }
+            catch(e:CancellationException) { throw e }
+            catch(_:NativeRadioException) { }
+        }
         if(listeners==null) {
             try { listeners=boundedFetch("listeners") }
             catch(e:CancellationException) { throw e }
             catch(e:NativeRadioException) { if(id=="sa-known") throw e }
         }
-        if((!quickStart || listeners.orEmpty().isEmpty()) && main==null) {
+        if((!quickStart || listeners.orEmpty().isEmpty() || id=="sa-similar" || id=="sa-discover") && main==null) {
             try { main=boundedFetch("main") }
             catch(e:CancellationException) { throw e }
             catch(e:NativeRadioException) { if(listeners.orEmpty().isEmpty() || id=="sa-discover" || id=="sa-similar") throw e }
         }
         if(id=="sa-known" && listeners.orEmpty().isEmpty())
             throw NativeRadioException("Soundalike no ofrece Listeners para esta canción.")
-        val ranked=SoundalikeRules.rank(if(quickStart && listeners.orEmpty().isNotEmpty()) emptyList() else main.orEmpty(),listeners.orEmpty(),id)
+        val ranked=SoundalikeRules.rank(if(quickStart && id=="all" && listeners.orEmpty().isNotEmpty()) emptyList() else main.orEmpty(),listeners.orEmpty(),id)
         val rootArtists=SoundalikeRules.rank(main.orEmpty(),listeners.orEmpty(),"all")
             .filter { SoundalikeRules.allowed(seed,it,policy) }.map { SoundalikeRules.key(it.artist) }.toSet() +
             SoundalikeRules.key(seed.artist)

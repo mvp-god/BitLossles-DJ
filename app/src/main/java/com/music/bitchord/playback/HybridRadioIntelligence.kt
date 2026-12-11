@@ -17,6 +17,13 @@ internal object HybridRadioIntelligence {
             RadioQualityRules.Verdict.UNKNOWN -> !strict && (consensus || sameArtist || rootedNative || sharedArtist)
         }
 
+    fun cachedStillEligible(seed:Song,song:Song,policy:SmartRadioAudioPolicy):Boolean {
+        val evidence=NativeRadioMetadata.evidence(song)
+        val verdict=RadioQualityRules.compare(NativeRadioMetadata.evidence(seed).genres,evidence.genres,RadioCoherence.STRICT)
+        return !evidence.cover && verdict!=RadioQualityRules.Verdict.MISMATCH &&
+            (!policy.strictGenre || verdict==RadioQualityRules.Verdict.MATCH)
+    }
+
     suspend fun select(seed:Song,native:List<Song>,similar:List<Song>,existing:List<Song>,disliked:Set<String>,
         category:String,policy:SmartRadioAudioPolicy,limit:Int,nativeCategory:Boolean,quickStart:Boolean=false,
         nativeFiltered:Boolean=false):List<Song> {
@@ -48,7 +55,7 @@ internal object HybridRadioIntelligence {
         val sharedArtists=nativeArtists.intersect(similarArtists)
         // Artist metadata covers more candidates per request. A slow lookup
         // never consumes the complete provider budget or discards its rows.
-        withTimeoutOrNull(if(quickStart) 3500L else 6500L) {
+        withTimeoutOrNull(if(quickStart && !policy.strictGenre) 1800L else if(quickStart) 3500L else 6500L) {
             NativeRadioMetadata.artists(listOf(seed)+ordered.map { it.song })
             if(!quickStart || policy.strictGenre) {
                 NativeRadioMetadata.recordings(listOf(seed)+ordered.take(5).map { it.song })

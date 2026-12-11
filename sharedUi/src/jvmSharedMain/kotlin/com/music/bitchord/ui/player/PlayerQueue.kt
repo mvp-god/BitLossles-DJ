@@ -688,7 +688,7 @@ internal fun InlineQueue(
                                     Text(label, color = if (selected) Color.Black else Color.White,
                                         modifier = Modifier.padding(end = 6.dp).clip(RoundedCornerShape(24.dp))
                                             .background(if (selected) Color.White else Color.White.copy(alpha = 0.16f))
-                                            .clickable(enabled = gesturesEnabled && !controlsLocked && !smartRadioBusy) {
+                                             .clickable(enabled = gesturesEnabled && !controlsLocked) {
                                                 if(dynamic) onSmartRadioCategory?.invoke(id)
                                                 else com.music.bitchord.data.model.SmartRadioMode.entries.firstOrNull { it.name == id }?.let { onSmartRadioMode(it) }
                                             }

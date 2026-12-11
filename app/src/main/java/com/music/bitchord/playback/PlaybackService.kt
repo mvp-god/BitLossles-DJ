@@ -171,6 +171,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
@@ -3561,6 +3562,7 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun startBoundedContext(args: Bundle) {
         smartRadioGeneration++
+        smartCategoryJob?.cancel(); smartCategoryJob=null; smartRequestedCategory=null
         autoplayLoadJob?.cancel()
         autoplayLoadJob = null
         autoplaySeed = null
@@ -3891,6 +3893,8 @@ class PlaybackService : MediaLibraryService() {
 
     private var smartStation: SmartRadioStation? = null
     private var smartPendingTarget = SmartRadioRanker.TARGET
+    private var smartCategoryJob:Job?=null
+    private var smartRequestedCategory:String?=null
     private var smartAppliedAudioPolicy: SmartRadioAudioPolicy? = null
     private fun autoTarget(party: ListenTogether.State): Int =
         if (!party.inParty) smartPendingTarget else MAX_QUEUED_AUTOPLAY
@@ -3910,12 +3914,13 @@ class PlaybackService : MediaLibraryService() {
     private suspend fun changeSmartRadio(mode: com.music.bitchord.data.model.SmartRadioMode, categoryId: String = "all"): Boolean {
         val initial = player ?: return false
         val seedItem = initial.currentMediaItem ?: return false
-        if (SmartRadioSession.busy.value || ListenTogether.state.value.inParty ||
+        if (ListenTogether.state.value.inParty ||
             speakers.active || initial.repeatMode == Player.REPEAT_MODE_ALL ||
             isQueueUndoRestoring(initial) || crossfade?.isTransitioning() == true) {
             SmartRadioSession.message.value = "No disponible durante esta transición o modo de reproducción."
             return false
         }
+        if(SmartRadioSession.busy.value && smartRequestedCategory==categoryId) return false
         val policy = SmartRadioAudioPreferences.read(this)
         val currentSeed = seedItem.toSong()
         val prior = smartStation
@@ -3929,7 +3934,9 @@ class PlaybackService : MediaLibraryService() {
             return false
         }
         val more = sameAnchor && prior != null && prior.mode == mode && prior.categoryId == categoryId && smartAppliedAudioPolicy == policy
-        val station = if (more) prior!! else SmartRadioStation(
+        val station = if (more) prior!! else if(sameAnchor && smartAppliedAudioPolicy==policy)
+            prior!!.fork(mode,categoryId,endpoint)
+        else SmartRadioStation(
             if(sameAnchor) prior!!.seed else currentSeed, mode, categoryId, endpoint,
             if(sameAnchor) prior?.nativeSeedId else null,
             if(sameAnchor) prior!!.nativeFilters else emptyList(),
@@ -3941,8 +3948,11 @@ class PlaybackService : MediaLibraryService() {
             return false
         }
         val generation = ++smartRadioGeneration
+        smartCategoryJob?.cancel()
+        smartCategoryJob=currentCoroutineContext()[Job]
+        smartRequestedCategory=categoryId
         SmartRadioSession.busy.value = true
-        SmartRadioSession.message.value = "Buscando recomendaciones de la categoría…"
+        SmartRadioSession.message.value = "Cargando ${station.categoryLabel} · puedes cambiar de categoría"
         autoplayLoadJob?.cancel()
         autoplayLoadJob = null
         autoplaySeed = null
@@ -3953,11 +3963,13 @@ class PlaybackService : MediaLibraryService() {
             }.map { initial.getMediaItemAt(it).toSong() }
             val result = withTimeoutOrNull(45_000L) {
                 val requested=if(more) target-ahead else target
-                val first=smartRadioTracks(protected, station, requested, policy, current = currentSeed)
-                // A failed first source batch can be retried without deleting
-                // the current queue. The first nonempty batch is committed promptly.
-                if(first.isEmpty() && policy.externalEngine)
-                    smartRadioTracks(protected,station,requested,policy,quickStart=true,current=currentSeed)
+                // On a category switch, return a small usable preview first;
+                // the ordinary AutoPlay job then fills the target independently.
+                val fast=policy.externalEngine && !more
+                val first=smartRadioTracks(protected, station, if(fast) minOf(12,requested) else requested,
+                    policy, quickStart=fast, current = currentSeed)
+                if(first.isEmpty() && fast)
+                    smartRadioTracks(protected,station,requested,policy,current=currentSeed)
                 else first
             }.orEmpty()
             val current = player
@@ -3975,7 +3987,7 @@ class PlaybackService : MediaLibraryService() {
             }.map { current.getMediaItemAt(it).toSong() }
             val fresh = result.filterNot { song -> com.music.bitchord.data.RadioPreferenceMemory.blocked(song) || protectedNow.any { QueueBuilder.isSameRecording(it, song) } }
             if (fresh.isEmpty()) {
-                SmartRadioSession.message.value = "Sin resultados nuevos para esta categoría; se mantiene la anterior."
+                SmartRadioSession.message.value = "${station.categoryLabel}: sin coincidencias válidas por ahora; se mantiene la cola anterior."
                 prior?.let { SmartRadioSession.publish(it) }
                 autoplaySeed = seed.videoId
                 return false
@@ -4013,6 +4025,8 @@ class PlaybackService : MediaLibraryService() {
             return false
         } finally {
             if (generation == smartRadioGeneration) {
+                smartCategoryJob=null
+                smartRequestedCategory=null
                 SmartRadioSession.busy.value = false
                 if (autoplaySeed == null) loadAutoplayForCurrentTrack()
             }
@@ -4037,6 +4051,9 @@ class PlaybackService : MediaLibraryService() {
             autoplaySeed = null
             loadAutoplayForCurrentTrack()
         } else {
+            smartRadioGeneration++
+            smartCategoryJob?.cancel(); smartCategoryJob=null; smartRequestedCategory=null
+            SmartRadioSession.busy.value=false
             autoplayLoadJob?.cancel()
             autoplayLoadJob = null
             autoplaySeed = null
@@ -4652,6 +4669,7 @@ class PlaybackService : MediaLibraryService() {
             entering != null && previousStation != null && NativeRadioRules.newAnchor(previousStation.seed, entering) &&
             !(previousStation.soundalikeActive && previousStation.ownsSuggestion(entering))) {
             smartRadioGeneration++
+        smartCategoryJob?.cancel(); smartCategoryJob=null; smartRequestedCategory=null
             autoplayLoadJob?.cancel(); autoplayLoadJob = null; autoplaySeed = null
             smartStation = null; smartAppliedAudioPolicy = null
             smartPendingTarget = SmartRadioRanker.TARGET
@@ -7164,6 +7182,7 @@ class PlaybackService : MediaLibraryService() {
     /** Drop every service-side reference that could resurrect the former queue. */
     private fun beginRadioQueue() {
         smartRadioGeneration++
+        smartCategoryJob?.cancel(); smartCategoryJob=null; smartRequestedCategory=null
         smartStation = null
         smartAppliedAudioPolicy = null
         SmartRadioSession.busy.value = false
