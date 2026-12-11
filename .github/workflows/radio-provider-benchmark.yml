@@ -1,0 +1,25 @@
+name: Radio provider benchmark
+on:
+  push:
+    branches: [feature/radio-provider-benchmark]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check benchmark syntax
+        run: python3 -m py_compile tools/radio_provider_benchmark.py
+      - name: Public provider comparison
+        run: python3 -u tools/radio_provider_benchmark.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: radio-provider-benchmark
+          path: radio-benchmark.json
+          if-no-files-found: warn
