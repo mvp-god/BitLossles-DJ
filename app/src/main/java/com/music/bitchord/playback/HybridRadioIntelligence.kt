@@ -44,7 +44,7 @@ internal object HybridRadioIntelligence {
 
     suspend fun select(seed:Song,native:List<Song>,similar:List<Song>,existing:List<Song>,disliked:Set<String>,
         category:String,policy:SmartRadioAudioPolicy,limit:Int,nativeCategory:Boolean,quickStart:Boolean=false,
-        nativeFiltered:Boolean=false):List<Song> {
+        nativeFiltered:Boolean=false,metadataLookup:Boolean=true):List<Song> {
         if(limit<=0) return emptyList()
         data class Row(val song:Song,var n:Int?=null,var s:Int?=null)
         val rows=mutableListOf<Row>()
@@ -63,10 +63,12 @@ internal object HybridRadioIntelligence {
             "sa-similar","sa-discover" -> .35 to .65
             else -> .60 to .40
         }
+        val neural=if(policy.adaptiveLearning) NeuralRadioMemory.snapshot() else null
         fun score(r:Row):Double =
             (r.n?.let { weights.first/(8+it) }?:0.0)+(r.s?.let { weights.second/(8+it) }?:0.0)+
             (if(r.n!=null && r.s!=null) .12 else 0.0)+
-            (if(RadioPreferenceMemory.rating(r.song)==LikeStatus.LIKE) .025 else 0.0)
+            (if(RadioPreferenceMemory.rating(r.song)==LikeStatus.LIKE) .025 else 0.0)+
+            (neural?.adjustment(seed,r.song)?:0.0)
         val ordered=rows.filter { categoryEligible(category,nativeCategory,nativeFiltered,it.n!=null,it.s!=null) }
             .sortedByDescending(::score)
         val nativeArtists=native.map { SoundalikeRules.key(it.artist) }.filter { it.isNotBlank() }.toSet()
@@ -74,7 +76,7 @@ internal object HybridRadioIntelligence {
         val sharedArtists=nativeArtists.intersect(similarArtists)
         // Artist metadata covers more candidates per request. A slow lookup
         // never consumes the complete provider budget or discards its rows.
-        withTimeoutOrNull(if(quickStart && !policy.strictGenre) 1800L else if(quickStart) 3500L else 6500L) {
+        if(metadataLookup) withTimeoutOrNull(if(quickStart && !policy.strictGenre) 1800L else if(quickStart) 3500L else 6500L) {
             NativeRadioMetadata.artists(listOf(seed)+ordered.map { it.song })
             if(!quickStart || policy.strictGenre) {
                 NativeRadioMetadata.recordings(listOf(seed)+ordered.take(5).map { it.song })

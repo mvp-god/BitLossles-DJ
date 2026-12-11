@@ -44,6 +44,7 @@ import kotlin.math.min
 object ListeningRecorder {
 
     private var currentId: String? = null
+    private var currentRadioProfile:String?=null
     private var lastSampleAt: Long = 0L
     private var playedThisTrack: Long = 0L
     private var playCounted = false
@@ -59,7 +60,9 @@ object ListeningRecorder {
     @Synchronized
     fun onSample(song: Song, durationMs: Long) {
         val now = System.currentTimeMillis()
-        if (song.videoId != currentId) {
+        val profile=com.music.bitchord.data.RadioPreferenceMemory.state.value.profile
+        if (song.videoId != currentId || currentRadioProfile!=profile) {
+            currentRadioProfile=profile
             // A new track anchors the clock and contributes nothing yet — see
             // the class note on undercounting.
             currentId = song.videoId
@@ -80,7 +83,10 @@ object ListeningRecorder {
             PLAY_FLOOR_MS
         }
         val counts = !playCounted && playedThisTrack >= threshold
-        if (counts) playCounted = true
+        if (counts) {
+            playCounted = true
+            com.music.bitchord.playback.NeuralRadioMemory.qualifiedListen(song,profile)
+        }
 
         ListeningStats.record(enriched(song), step, counts)
 
@@ -100,6 +106,7 @@ object ListeningRecorder {
     @Synchronized
     fun onStopped() {
         currentId = null
+        currentRadioProfile=null
         playedThisTrack = 0L
         playCounted = false
         samplesSinceFlush = 0

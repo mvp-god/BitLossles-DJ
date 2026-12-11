@@ -62,6 +62,15 @@ class SoundalikeRulesTest {
         assertEquals(setOf("main"),SoundalikeRules.expansionKinds("sa-discover"))
         assertEquals(setOf("main","listeners"),SoundalikeRules.expansionKinds("all"))
     }
+    @Test fun bestRequiresCorroborationAndCannotBecomeKnown() {
+        val root=SoundalikeTrack("Root","Artist","USAAA1234567",90)
+        val strong=SoundalikeTrack("Other","Artist","USAAA1234568",90)
+        val weak=SoundalikeTrack("Weak","Artist","USAAA1234569",3)
+        val unrelated=SoundalikeTrack("Wrong","Unrelated","USAAA1234570",99)
+        assertEquals(listOf(strong),SoundalikeRules.bestEligible(listOf(root),emptyList(),listOf(strong,weak,unrelated)))
+        assertTrue(SoundalikeRules.rank(listOf(root),emptyList(),"sa-similar",listOf(strong)).contains(strong))
+        assertFalse(SoundalikeRules.rank(listOf(root),emptyList(),"sa-known",listOf(strong)).contains(strong))
+    }
     @Test fun requiresCatalogIdentityAndNeverVideo() {
         val t=SoundalikeTrack("Déjame Entrar","Makano")
         val s=Song("a","Dejame Entrar","Makano",null,artistId="artist",albumId="album")

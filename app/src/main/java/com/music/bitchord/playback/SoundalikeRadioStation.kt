@@ -62,7 +62,14 @@ internal object SoundalikeRules {
         return true
     }
     /** Reciprocal rank fusion: rankings, not the incompatible raw match scores. */
-    fun rank(main:List<SoundalikeTrack>,listeners:List<SoundalikeTrack>,category:String):List<SoundalikeTrack> {
+    fun bestEligible(main:List<SoundalikeTrack>,listeners:List<SoundalikeTrack>,best:List<SoundalikeTrack>):List<SoundalikeTrack> {
+        val baseline=main+listeners
+        val ids=baseline.map { it.id }.toSet()
+        val artists=baseline.map { key(it.artist) }.filter { it.isNotBlank() }.toSet()
+        return best.filter { it.id in ids || ((it.match?:0)>=80 && key(it.artist) in artists) }
+    }
+    fun rank(main:List<SoundalikeTrack>,listeners:List<SoundalikeTrack>,category:String,
+        best:List<SoundalikeTrack> = emptyList()):List<SoundalikeTrack> {
         // Listeners indicates collective affinity, not measured popularity.
         // Discovery must have either cross-list support or a strong Main signal.
         val listenerIds = listeners.map { it.id }.toSet()
@@ -77,7 +84,8 @@ internal object SoundalikeRules {
         val weights=when(category) { "sa-similar" -> 0.85 to 0.15; "sa-known" -> 0.10 to 0.90; "sa-discover" -> 0.80 to 0.20; else -> 0.35 to 0.65 }
         val scores=linkedMapOf<String,Double>()
         val rows=linkedMapOf<String,SoundalikeTrack>()
-        for((list,weight) in listOf(sources.first to weights.first,sources.second to weights.second)) {
+        val extra=if(category=="sa-known") emptyList() else bestEligible(main,listeners,best)
+        for((list,weight) in listOf(sources.first to weights.first,sources.second to weights.second,extra to 0.20)) {
             list.distinctBy { it.id }.forEachIndexed { index,t ->
                 rows.putIfAbsent(t.id,t)
                 scores[t.id]=(scores[t.id]?:0.0)+weight/(12.0+index)
@@ -108,11 +116,13 @@ internal object SoundalikeClient {
     private var blockedUntil=0L
     private data class Cache(val at:Long,val tracks:List<SoundalikeTrack>)
     private val cache=LinkedHashMap<String,Cache>(32,0.75f,true)
+    private val missing=LinkedHashMap<String,Long>()
     private fun enc(s:String)=URLEncoder.encode(s,"UTF-8")
     suspend fun list(seed:Song,kind:String):List<SoundalikeTrack> = gate.withLock {
         val cacheKey=SoundalikeRules.key(seed.artist)+"|"+SoundalikeRules.key(seed.title)+"|"+kind
         val now=SystemClock.elapsedRealtime()
         cache[cacheKey]?.takeIf { now-it.at < 600_000L }?.let { return@withLock it.tracks }
+        if((missing[cacheKey]?:0L)>now) return@withLock emptyList()
         if(now<blockedUntil) throw NativeRadioException("Soundalike limitó las consultas. Inténtalo más tarde.")
         if(seed.title.isBlank() || seed.artist.isBlank()) throw NativeRadioException("La canción no tiene título y artista.")
         delay((nextRequest-now).coerceAtLeast(0))
@@ -132,6 +142,11 @@ internal object SoundalikeClient {
                     val seconds=c.getHeaderField("Retry-After")?.toLongOrNull()?.coerceIn(60L,3600L)?:120L
                     blockedUntil=SystemClock.elapsedRealtime()+seconds*1000L
                     throw NativeRadioException("Soundalike limitó las consultas. Inténtalo más tarde.")
+                }
+                if(status==404) {
+                    missing[cacheKey]=SystemClock.elapsedRealtime()+120_000L
+                    while(missing.size>80) missing.remove(missing.keys.first())
+                    return@withContext emptyList<SoundalikeTrack>()
                 }
                 if(status !in 200..299) throw NativeRadioException("Soundalike no disponible (HTTP $status).")
                 val raw=c.inputStream.bufferedReader().use { reader ->
@@ -173,6 +188,8 @@ internal class SoundalikeRadioStation(private val seed:Song) {
     private val lock=Mutex()
     private var main:List<SoundalikeTrack>?=null
     private var listeners:List<SoundalikeTrack>?=null
+    private var best:List<SoundalikeTrack>?=null
+    private var bestAttemptedAt:Long=0L
     private val resolved=mutableMapOf<String,Song>()
     private val queuedAnchors=LinkedHashMap<String,Song>()
     private val expandedAnchors=LinkedHashSet<String>()
@@ -187,11 +204,12 @@ internal class SoundalikeRadioStation(private val seed:Song) {
     private fun identity(song:Song)=SoundalikeRules.key(song.artist)+"|"+SoundalikeRules.key(song.title)
 
     fun cachedTracks(category:String,existing:List<Song>,disliked:Set<String>,
-        policy:SmartRadioAudioPolicy,limit:Int):List<Song> {
-        val ranked=SoundalikeRules.rank(main.orEmpty(),listeners.orEmpty(),category)
+        policy:SmartRadioAudioPolicy,limit:Int,catalogRows:List<Song> = emptyList()):List<Song> {
+        val ranked=SoundalikeRules.rank(main.orEmpty(),listeners.orEmpty(),category,best.orEmpty())
+        val catalog=catalogRows.groupBy(::identity)
         val out=mutableListOf<Song>()
         for(track in ranked) {
-            val song=resolved[track.id] ?: continue
+            val song=resolved[track.id] ?: catalog[track.identity]?.firstOrNull { SoundalikeRules.matches(track,it) } ?: continue
             if(song.videoId in disliked || com.music.bitchord.data.RadioPreferenceMemory.blocked(song) ||
                 !policy.acceptsEdition(song) || !SoundalikeRules.allowed(seed,track,policy) ||
                 (existing+seed).any { QueueBuilder.isSameRecording(it,song) } ||
@@ -237,24 +255,35 @@ internal class SoundalikeRadioStation(private val seed:Song) {
         }
         // Reuse resolved catalogue tracks across categories. Main gets the
         // first request in similarity/discovery, not the Listeners-only fast path.
-        if((id=="sa-similar" || id=="sa-discover") && main==null) {
+        if((id=="sa-similar" || id=="sa-discover") && main.orEmpty().isEmpty()) {
             try { main=boundedFetch("main") }
             catch(e:CancellationException) { throw e }
             catch(_:NativeRadioException) { }
         }
-        if(listeners==null) {
+        if(listeners.orEmpty().isEmpty()) {
             try { listeners=boundedFetch("listeners") }
             catch(e:CancellationException) { throw e }
             catch(e:NativeRadioException) { if(id=="sa-known") throw e }
         }
-        if((!quickStart || listeners.orEmpty().isEmpty() || id=="sa-similar" || id=="sa-discover") && main==null) {
+        if((!quickStart || listeners.orEmpty().isEmpty() || id=="sa-similar" || id=="sa-discover") && main.orEmpty().isEmpty()) {
             try { main=boundedFetch("main") }
             catch(e:CancellationException) { throw e }
             catch(e:NativeRadioException) { if(listeners.orEmpty().isEmpty() || id=="sa-discover" || id=="sa-similar") throw e }
         }
         if(id=="sa-known" && listeners.orEmpty().isEmpty())
             throw NativeRadioException("Soundalike no ofrece Listeners para esta canción.")
-        val ranked=SoundalikeRules.rank(if(quickStart && id=="all" && listeners.orEmpty().isNotEmpty()) emptyList() else main.orEmpty(),listeners.orEmpty(),id)
+        // Best is a third, bounded source only after base evidence is available.
+        // Never delay the first queue with a third cold request.
+        if(!quickStart && id!="sa-known" && best.orEmpty().isEmpty() &&
+            (main.orEmpty().isNotEmpty() || listeners.orEmpty().isNotEmpty()) &&
+            (bestAttemptedAt==0L || SystemClock.elapsedRealtime()-bestAttemptedAt>120_000L) &&
+            deadline-SystemClock.elapsedRealtime()>8500L) {
+            bestAttemptedAt=SystemClock.elapsedRealtime()
+            try { best=boundedFetch("best") }
+            catch(e:CancellationException) { throw e }
+            catch(_:NativeRadioException) { }
+        }
+        val ranked=SoundalikeRules.rank(if(quickStart && id=="all" && listeners.orEmpty().isNotEmpty()) emptyList() else main.orEmpty(),listeners.orEmpty(),id,best.orEmpty())
         val rootArtists=SoundalikeRules.rank(main.orEmpty(),listeners.orEmpty(),"all")
             .filter { SoundalikeRules.allowed(seed,it,policy) }.map { SoundalikeRules.key(it.artist) }.toSet() +
             SoundalikeRules.key(seed.artist)

@@ -62,6 +62,7 @@ internal object RadioPreferenceMemory {
         app=context.applicationContext
         prefs=context.getSharedPreferences("bitchord_radio_memory",Context.MODE_PRIVATE)
         refresh()
+        com.music.bitchord.playback.NeuralRadioMemory.install(context)
     }
     @Synchronized fun refresh() {
         if(app==null) return
@@ -92,6 +93,7 @@ internal object RadioPreferenceMemory {
         // Neutral records are tombstones: a stale peer cannot resurrect a dislike.
         write(p.key,entries)
         refresh()
+        com.music.bitchord.playback.NeuralRadioMemory.feedback(song,target,p.key)
         requestSync()
     }
     @Synchronized fun importGuest() {

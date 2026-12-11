@@ -1,0 +1,8 @@
+# BitChord Adaptive Intelligence 7.0 experimental
+Base: verified 6.4, commit 55210e9. Stable branch remains unchanged.
+- Soundalike benchmark: 20/24 valid; five seeds returned 50 results in all three modes, 597 distinct per-station ISRCs across Main/Listeners/Best; Flex name lookup returned 404. Best added 135 candidates but included outliers.
+- Best optional third source on full refill, requiring established artist and match >=80 or duplicate evidence. Never a source for Conocidas by itself. Existing genre and edition hard filters remain. A 404 has a short negative cache; no guessed ISRC or alias.
+- Warm category reserve reuses source-ranked exact catalogue matches and local metadata without network. Genuine category evidence remains mandatory. No additional background network polling.
+- Actual small MLP (96 hashed features, 8 tanh hidden units, sigmoid) trained online on qualified listens (weak positive) and explicit likes/dislikes; optional, default off. Uses two recent artist hashes for context, no claim of pretrained SASRec or Google model. Model only affects bounded ranking tie-breakers after hard eligibility. Local per-profile weights, reset available, no external upload by this feature. Existing Drive ratings unchanged.
+- Limitations: no pretrained catalog embeddings, no Embeat server, no successful ListenBrainz benchmark, no model-weight sync, no Google history import, no skips inferred as dislike. No new playback resolver or DJ changes. Device measurements and cold-start quality still required.
+- Regression tests: learning, serialization, profile model isolation, feature context, Best category evidence. Existing suite retained.

@@ -23,7 +23,7 @@ internal fun SmartRadioAudioSettings() {
     val syncMessage by memory.message.collectAsState()
     SettingsGroup(header = "Motor de recomendaciones",
         footer = "Motor unificado experimental. Al activarlo, se envían título y artista a Soundalike y MusicBrainz para recomendaciones y metadatos, sin credenciales ni valoraciones. Desactivado conserva la radio nativa. Selecciona Todo para aplicar.") {
-        RadioAudioToggle("Triple Intelligence 6.4",
+        RadioAudioToggle("Adaptive Intelligence 7.0 (experimental)",
             "YouTube Music + Soundalike + filtro BitChord. Una sola cola coordinada.",
             policy.externalEngine) { update(policy.copy(externalEngine = it)) }
         Text(if (policy.externalEngine) "Fuentes: YouTube Music + Soundalike · BitChord Intelligence" else "Radio nativa · servicio externo no autorizado",
@@ -34,6 +34,19 @@ internal fun SmartRadioAudioSettings() {
             policy.strictGenre) { update(policy.copy(strictGenre=it)) }
         Text("Sin modo estricto, también se admiten recomendaciones de alta posición de la radio nativa anclada a la canción. Los géneros incompatibles identificados se excluyen. La popularidad numérica no está verificada.",
             modifier=Modifier.padding(16.dp),color=MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    val neuralRevision by com.music.bitchord.playback.NeuralRadioMemory.revision.collectAsState()
+    val neuralCount=remember(neuralRevision,preferences.profile) {
+        com.music.bitchord.playback.NeuralRadioMemory.count(preferences.profile)
+    }
+    SettingsGroup(header = "Inteligencia adaptativa local",
+        footer = "Modelo neuronal pequeño entrenado en este dispositivo con escuchas cualificadas y valoraciones. No es SASRec preentrenado; no accede al historial de Google ni sincroniza los pesos con Drive. Desactivar detiene el aprendizaje y el ranking neuronal.") {
+        RadioAudioToggle("Aprendizaje musical local","Opcional, separado por invitado o perfil conectado.",
+            policy.adaptiveLearning) { update(policy.copy(adaptiveLearning=it)) }
+        Text("Observaciones de aprendizaje: $neuralCount",modifier=Modifier.padding(16.dp))
+        TextButton(onClick={ com.music.bitchord.playback.NeuralRadioMemory.reset(preferences.profile) }) {
+            Text("Borrar aprendizaje neuronal de este perfil")
+        }
     }
     SettingsGroup(header = "Memoria musical") {
         Text(if(preferences.profile=="guest") "Invitado · preferencias guardadas en este teléfono" else "Perfil conectado · preferencias aisladas",
@@ -62,7 +75,7 @@ internal fun SmartRadioAudioSettings() {
             policy.allowRemixes) { update(policy.copy(allowRemixes = it)) }
     }
     SettingsGroup(header = "Configuración recomendada") {
-        Text("Todo fusiona ambos motores; Similares prioriza afinidad; Conocidas combina relevancia nativa y oyentes; Por descubrir excluye el historial local. Cada categoría conserva su cola pendiente y la recupera al regresar. Conocidas exige evidencia de familiaridad, Similares evidencia específica de similitud y Populares exige el filtro nativo. Las categorías filtradas pueden ampliar la radio desde referencias compatibles de la estación. Se reutilizan resultados locales para responder más rápido. Los filtros de ambiente y populares aparecen solo si YouTube Music los ofrece. AutoPlay repone la cola mientras existan coincidencias válidas.",
+        Text("Todo fusiona ambos motores y aprovecha Best cuando tiene respaldo; Similares prioriza afinidad; Conocidas combina relevancia nativa y oyentes; Por descubrir excluye el historial local. Cada categoría conserva su cola pendiente y la recupera al regresar. Conocidas exige evidencia de familiaridad, Similares evidencia específica de similitud y Populares exige el filtro nativo. Las categorías filtradas pueden ampliar la radio desde referencias compatibles de la estación. Se reutilizan resultados locales para responder más rápido. Los filtros de ambiente y populares aparecen solo si YouTube Music los ofrece. AutoPlay repone la cola mientras existan coincidencias válidas.",
             modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         TextButton(onClick = { update(SmartRadioAudioPolicy()) }, modifier = Modifier.fillMaxWidth()) {
             Text("Restablecer preferencias", color = MaterialTheme.colorScheme.onSurface)

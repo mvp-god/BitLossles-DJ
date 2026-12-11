@@ -165,6 +165,20 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
         suspend fun safe(block:suspend ()->List<Song>):List<Song> = try { block() }
             catch(e:CancellationException) { throw e } catch(_:Exception) { emptyList() }
         val cachedCatalog=family.catalog()
+        // Rank already-known catalogue rows without network when changing a local category.
+        // General-radio rows can corroborate, never masquerade as a filtered result.
+        if(quickStart && SoundalikeCategories.isLocal(categoryId) && nativeFilter==null) {
+            val warm=soundalike.cachedTracks(categoryId,protected,disliked,audioPolicy,48,cachedCatalog)
+            if(warm.size>=minOf(4,limit)) {
+                val ready=HybridRadioIntelligence.select(seed,family.roots(),warm,protected,disliked,
+                    categoryId,audioPolicy,limit,false,true,false,metadataLookup=false)
+                if(ready.size>=minOf(4,limit)) {
+                    family.remember(mode,categoryId,audioPolicy,ready)
+                    hybridLabel="BitChord · reserva local"
+                    return ready
+                }
+            }
+        }
         val (native,similar) = supervisorScope {
             // Deadlines live INSIDE the generators so an incomplete batch can
             // still return its accepted rows rather than being cancelled wholesale.
@@ -172,7 +186,7 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
                 if(quickStart) 9000L else 16000L,quickStart) } }
             val a=async { safe {
                 val soundCategory=if(nativeFilter!=null) "all" else categoryId
-                val cached=if(quickStart) soundalike.cachedTracks(soundCategory,protected,disliked,audioPolicy,24) else emptyList()
+                val cached=if(quickStart) soundalike.cachedTracks(soundCategory,protected,disliked,audioPolicy,24,cachedCatalog) else emptyList()
                 // Explicit native categories require their own server rows.
                 // Use cached Soundalike corroboration without waiting for a
                 // redundant request; full refills still query both sources.

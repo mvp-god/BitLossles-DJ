@@ -11,6 +11,7 @@ on:
       - feature/dynamic-radio-v4
       - feature/soundalike-fusion-v5
       - feature/triple-intelligence-v6
+      - feature/neural-radio-v7
   workflow_dispatch:
 
 permissions:
