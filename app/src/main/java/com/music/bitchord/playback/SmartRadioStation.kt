@@ -14,7 +14,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** A station has an immutable seed. Cache and continuation belong to this one filter only. */
 internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode) {
-    private val external = ExternalRadioStation(seed,mode)
+    private val external = LastFmRadioStation(seed,mode)
     private var localDiscoveryKnown: List<Song>? = null
     private val candidates = LinkedHashMap<String, Song>()
     private val visited = HashSet<String>()
@@ -43,13 +43,14 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode) {
 
     suspend fun tracks(existing: List<Song>, limit: Int, audioPolicy: SmartRadioAudioPolicy): List<Song> {
         if (limit <= 0) return emptyList()
-        if (audioPolicy.externalEngine) {
+        val lastFmKey = com.music.bitchord.data.settings.AppSettings.lastfmApiKey.value.trim()
+        if (audioPolicy.externalEngine && lastFmKey.isNotBlank()) {
             val ratings = LikeState.overrides.value
             val known = if (mode == SmartRadioMode.DISCOVER) {
                 localDiscoveryKnown ?: ListeningStats.summary(ReplayPeriod.ALL_TIME).songs.map { it.song }
                     .also { localDiscoveryKnown = it }
             } else emptyList()
-            return external.tracks(existing + used.values,limit,audioPolicy,known,
+            return external.tracks(lastFmKey,existing + used.values,limit,audioPolicy,known,
                 ratings.filterValues { it == LikeStatus.LIKE }.keys,
                 ratings.filterValues { it == LikeStatus.DISLIKE }.keys)
         }

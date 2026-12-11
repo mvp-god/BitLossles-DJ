@@ -3952,8 +3952,8 @@ class PlaybackService : MediaLibraryService() {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            android.util.Log.w("SmartRadio", "Category ${mode.name} failed: ${e.javaClass.simpleName}", e)
-            SmartRadioSession.message.value = "No se pudo actualizar la radio; se conservó la cola."
+            android.util.Log.w("SmartRadio", "Category ${mode.name} failed: ${e.javaClass.simpleName}")
+            SmartRadioSession.message.value = if (e is LastFmRadioException) e.userMessage + " Se conservó la cola." else "No se pudo actualizar la radio; se conservó la cola."
             return false
         } finally {
             SmartRadioSession.busy.value = false
