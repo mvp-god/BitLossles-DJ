@@ -7,7 +7,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
-import kotlin.coroutines.coroutineContext
 
 internal object HybridRadioIntelligence {
     // Native radio is rooted at the station's seed, not a global search.
@@ -53,13 +52,15 @@ internal object HybridRadioIntelligence {
         if(limit<=0) return emptyList()
         data class Row(val song:Song,var n:Int?=null,var s:Int?=null)
         val ordered = withContext(Dispatchers.Default) {
+        val workContext=coroutineContext
+        val blocked=existing+seed
         val rows=mutableListOf<Row>()
         fun insert(song:Song,index:Int,fromNative:Boolean) {
-            coroutineContext.ensureActive()
+            workContext.ensureActive()
             if(song.videoId in disliked || RadioPreferenceMemory.blocked(song) ||
                 !policy.acceptsEdition(song) || (!policy.allowVideos && policy.isVideo(song)) ||
                 !SoundalikeRules.allowed(seed,SoundalikeTrack(song.title,song.artist),policy) ||
-                (existing+seed).any { QueueBuilder.isSameRecording(it,song) }) return
+                blocked.any { QueueBuilder.isSameRecording(it,song) }) return
             val row=rows.firstOrNull { QueueBuilder.isSameRecording(it.song,song) } ?: Row(song).also { rows.add(it) }
             if(fromNative) { if(row.n==null) row.n=index } else { if(row.s==null) row.s=index }
         }
@@ -67,28 +68,30 @@ internal object HybridRadioIntelligence {
         similar.forEachIndexed { i,t -> insert(t,i,false) }
         val weights=when(category) {
             "sa-known" -> .75 to .25
-            "sa-similar","sa-discover" -> .35 to .65
+            "sa-similar" -> .25 to .75
+            "sa-discover" -> .45 to .55
             else -> .60 to .40
         }
         val neural=if(policy.adaptiveLearning) NeuralRadioMemory.snapshot() else null
         val familiarIds=familiarTracks.map { RadioDiversity.recordingKey(it.artist,it.title) }.toHashSet()
         val familiarArtists=familiarTracks.map { SoundalikeRules.key(it.artist) }.toHashSet()
-        fun liked(r:Row)=RadioPreferenceMemory.rating(r.song)==LikeStatus.LIKE
+        val ratingCache=HashMap<String,Boolean>()
+        fun liked(r:Row)=ratingCache.getOrPut(r.song.videoId) { RadioPreferenceMemory.rating(r.song)==LikeStatus.LIKE }
         fun heard(r:Row)=RadioDiversity.recordingKey(r.song.artist,r.song.title) in familiarIds
         fun score(r:Row):Double =
             (r.n?.let { weights.first/(8+it) }?:0.0)+(r.s?.let { weights.second/(8+it) }?:0.0)+
             (if(r.n!=null && r.s!=null) .12 else 0.0)+
-            (if(RadioPreferenceMemory.rating(r.song)==LikeStatus.LIKE) .025 else 0.0)+
+            (if(liked(r)) .025 else 0.0)+
             (neural?.adjustment(seed,r.song)?:0.0)+
             RadioDiversity.familiarity(category,heard(r),SoundalikeRules.key(r.song.artist) in familiarArtists,liked(r))-
             RadioDiversity.penalty(exposure[RadioDiversity.recordingKey(r.song.artist,r.song.title)]?:0)
         val eligible=rows.filter {
-            coroutineContext.ensureActive()
+            workContext.ensureActive()
             val localKnown=category=="sa-known" && !nativeCategory && it.n!=null && (heard(it) || liked(it))
             (localKnown || categoryEligible(category,nativeCategory,nativeFiltered,it.n!=null,it.s!=null)) &&
                 (category!="sa-discover" || (!heard(it) && !liked(it)))
         }
-        RadioDiversity.rank(eligible) { coroutineContext.ensureActive(); score(it) }
+        RadioDiversity.rank(eligible) { workContext.ensureActive(); score(it) }
         }
         val nativeArtists=native.map { SoundalikeRules.key(it.artist) }.filter { it.isNotBlank() }.toSet()
         val similarArtists=similar.map { SoundalikeRules.key(it.artist) }.filter { it.isNotBlank() }.toSet()
