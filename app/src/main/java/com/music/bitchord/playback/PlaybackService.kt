@@ -3906,19 +3906,21 @@ class PlaybackService : MediaLibraryService() {
         val category:String,val policy:SmartRadioAudioPolicy,val profile:String)
     private data class RadioTabState(val station:SmartRadioStation,val pending:List<Song>,val target:Int,val ratings:Map<*,*>)
     private var smartAppliedProfile:String?=null
+    private var smartAppliedRatings:Map<*,*>?=null
     private val radioTabs=LinkedHashMap<RadioTabKey,RadioTabState>()
     private val radioPlayed=LinkedHashMap<String,Song>()
     private fun clearRadioTabs() {
         radioTabs.clear()
         radioPlayed.clear()
         smartAppliedProfile=null
+        smartAppliedRatings=null
     }
     private fun tabKey(mode:com.music.bitchord.data.model.SmartRadioMode,category:String,
         policy:SmartRadioAudioPolicy)=RadioTabKey(mode,category,policy,
         com.music.bitchord.data.RadioPreferenceMemory.state.value.profile)
     private fun rememberRadioTab(active:ExoPlayer,station:SmartRadioStation,policy:SmartRadioAudioPolicy) {
         val memory=com.music.bitchord.data.RadioPreferenceMemory.state.value
-        if(smartAppliedProfile!=memory.profile) return
+        if(smartAppliedProfile!=memory.profile || smartAppliedRatings!=memory.entries) return
         val pending=(active.currentMediaItemIndex+1 until active.mediaItemCount)
             .map { active.getMediaItemAt(it) }.filter { it.fromAutoplay }.map { it.toSong() }
         val key=tabKey(station.mode,station.categoryId,policy)
@@ -3977,7 +3979,7 @@ class PlaybackService : MediaLibraryService() {
             SmartRadioSession.message.value = "El filtro pertenece a otra estación. Vuelve a seleccionar una categoría."
             return false
         }
-        val more = sameAnchor && prior != null && prior.mode == mode && prior.categoryId == categoryId && smartAppliedAudioPolicy == policy
+        val more = sameAnchor && prior != null && prior.mode == mode && prior.categoryId == categoryId && smartAppliedAudioPolicy == policy && smartAppliedProfile==com.music.bitchord.data.RadioPreferenceMemory.state.value.profile
         if(more && SmartRadioSession.busy.value && smartRequestedCategory!=categoryId) {
             smartRadioGeneration++
             smartCategoryJob?.cancel(); smartCategoryJob=null; smartRequestedCategory=null
@@ -4060,6 +4062,7 @@ class PlaybackService : MediaLibraryService() {
             for (range in RecoveryRanking.removalRanges(oldIndices)) current.removeMediaItems(range.first,range.last+1)
             smartStation = station
             smartAppliedProfile=requestMemory.profile
+            smartAppliedRatings=requestMemory.entries
             smartAppliedAudioPolicy = policy
             smartPendingTarget = target
             station.markQueued(fresh)
@@ -4178,7 +4181,8 @@ class PlaybackService : MediaLibraryService() {
         if (autoplaySeed == current.videoId) return
         autoplaySeed = current.videoId
         val stationGeneration = smartRadioGeneration
-        val radioRequestProfile=com.music.bitchord.data.RadioPreferenceMemory.state.value.profile
+        val radioRequestMemory=com.music.bitchord.data.RadioPreferenceMemory.state.value
+        val radioRequestProfile=radioRequestMemory.profile
         if (soundalikeEnabled && queuedAutoplay == 0) SmartRadioSession.message.value = "Buscando recomendaciones inteligentes…"
         autoplayLoadJob = scope.launch {
             var quickStart = soundalikeEnabled && queuedAutoplay == 0 && needed > 0 && smartStation?.categoryId == "all"
@@ -4284,7 +4288,10 @@ class PlaybackService : MediaLibraryService() {
                         if (fresh.isNotEmpty()) {
                             latestPlayer.addMediaItems(fresh.map { it.toMediaItem() })
                             station?.markQueued(fresh)
-                            if(station!=null) smartAppliedProfile=radioRequestProfile
+                            if(station!=null) {
+                                smartAppliedProfile=radioRequestProfile
+                                smartAppliedRatings=radioRequestMemory.entries
+                            }
                             if (station != null) {
                                 val pending = (latestPlayer.currentMediaItemIndex + 1 until latestPlayer.mediaItemCount)
                                     .count { latestPlayer.getMediaItemAt(it).fromAutoplay }
