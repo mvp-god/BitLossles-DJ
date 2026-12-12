@@ -14,5 +14,17 @@ internal object RadioDiversity {
     }
     fun <T> preferUnexposed(rows:List<T>,exposures:(T)->Int):List<T> =
         rows.map { it to exposures(it) }.sortedBy { it.second }.map { it.first }
+    // Descending contiguous ranges preserve indices while removing the old automatic tail.
+    fun removalRanges(indices:List<Int>):List<IntRange> {
+        val sorted=indices.distinct().sortedDescending()
+        val ranges=ArrayList<IntRange>()
+        var end=sorted.firstOrNull() ?: return emptyList()
+        var start=end
+        for(i in sorted.drop(1)) {
+            if(i==start-1) start=i else { ranges.add(start..end); start=i; end=i }
+        }
+        ranges.add(start..end)
+        return ranges
+    }
     fun isPopular(label:String):Boolean = label in setOf("popular","populares","hits","popular songs","canciones populares","top hits","trending","tendencias")
 }
