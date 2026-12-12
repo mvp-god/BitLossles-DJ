@@ -15,6 +15,7 @@ internal object NeuralRadioMemory {
     private lateinit var prefs:SharedPreferences
     private var loadedProfile:String?=null
     private var loaded:AdaptiveFeedbackLedger?=null
+    private var cachedModel:Pair<Pair<String,Long>,Snapshot>?=null
     val revision=MutableStateFlow(0L)
     @Synchronized fun install(c:Context) {
         context=c.applicationContext
@@ -87,9 +88,19 @@ internal object NeuralRadioMemory {
             return model.adjustment(a,b,t)
         }
     }
-    @Synchronized fun snapshot():Snapshot? {
-        if(!allowed()) return null
-        return Snapshot(state(RadioPreferenceMemory.state.value.profile).snapshot())
+    fun snapshot():Snapshot? {
+        val capture=synchronized(this) {
+            if(!allowed()) return null
+            val id=RadioPreferenceMemory.state.value.profile to revision.value
+            cachedModel?.takeIf { it.first==id }?.let { return it.second }
+            id to state(id.first).detachedCopy()
+        }
+        // Rebuilding the model must never hold the monitor used by UI feedback.
+        val result=Snapshot(capture.second.snapshot())
+        return synchronized(this) {
+            if(!allowed() || capture.first!=(RadioPreferenceMemory.state.value.profile to revision.value)) null
+            else result.also { cachedModel=capture.first to it }
+        }
     }
     fun cacheStamp():AdaptiveCacheStamp {
         val p=RadioPreferenceMemory.state.value
