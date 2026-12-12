@@ -23,8 +23,8 @@ internal fun SmartRadioAudioSettings() {
     val syncMessage by memory.message.collectAsState()
     SettingsGroup(header = "Motor de recomendaciones",
         footer = "Motor unificado experimental. Al activarlo, se envían título y artista a Soundalike y MusicBrainz para recomendaciones y metadatos, sin credenciales ni valoraciones. Desactivado conserva la radio nativa. Selecciona Todo para aplicar.") {
-        RadioAudioToggle("Recovery Engine 8.0 (experimental)",
-            "YouTube Music + Soundalike. Coherencia primero, diversidad controlada.",
+        RadioAudioToggle("Native First 9.0 (experimental)",
+            "YouTube Music primero; Soundalike como respaldo. Modo estricto conserva la validación de géneros.",
             policy.externalEngine) { update(policy.copy(externalEngine = it)) }
         Text(if (policy.externalEngine) "Fuentes: YouTube Music + Soundalike · BitChord Intelligence" else "Radio nativa · servicio externo no autorizado",
             modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)

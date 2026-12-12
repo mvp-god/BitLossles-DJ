@@ -18,21 +18,23 @@ object SmartRadioRanker {
      * Same matching semantics as QueueBuilder.isSameRecording, without
      * repeatedly normalizing every reference for every candidate.
      */
-    internal class RecordingIndex(songs: Collection<Song>) {
+    class RecordingIndex(songs: Collection<Song>) {
         private val ids = HashMap<String, Int>()
         private val titles = HashMap<String, Int>()
         private val unknownArtist = HashMap<String, Int>()
         private val credits = HashMap<Pair<String, String>, Int>()
-        init {
-            songs.forEachIndexed { rank, song ->
-                ids.putIfAbsent(song.videoId, rank)
-                val title = QueueBuilder.normalisedTitle(song.title)
-                if (title.isNotEmpty()) {
-                    titles.putIfAbsent(title, rank)
-                    val artists = QueueBuilder.artistSet(song.artist)
-                    if (artists.isEmpty()) unknownArtist.putIfAbsent(title, rank)
-                    else artists.forEach { credits.putIfAbsent(title to it, rank) }
-                }
+        private var nextRank = 0
+        init { songs.forEach(::add) }
+
+        fun add(song: Song) {
+            val rank = nextRank++
+            ids.putIfAbsent(song.videoId, rank)
+            val title = QueueBuilder.normalisedTitle(song.title)
+            if (title.isNotEmpty()) {
+                titles.putIfAbsent(title, rank)
+                val artists = QueueBuilder.artistSet(song.artist)
+                if (artists.isEmpty()) unknownArtist.putIfAbsent(title, rank)
+                else artists.forEach { credits.putIfAbsent(title to it, rank) }
             }
         }
         fun rank(song: Song): Int {

@@ -53,15 +53,16 @@ internal object HybridRadioIntelligence {
         data class Row(val song:Song,var n:Int?=null,var s:Int?=null)
         val candidates=withContext(Dispatchers.Default) {
         val workContext=coroutineContext
-        val blocked=existing+seed
+        val blocked=SmartRadioRanker.RecordingIndex(existing+seed)
+        val rowIndex=SmartRadioRanker.RecordingIndex(emptyList())
         val rows=mutableListOf<Row>()
         fun insert(song:Song,index:Int,fromNative:Boolean) {
             workContext.ensureActive()
             if(song.videoId in disliked || RadioPreferenceMemory.blocked(song) ||
                 !policy.acceptsEdition(song) || (!policy.allowVideos && policy.isVideo(song)) ||
                 !SoundalikeRules.allowed(seed,SoundalikeTrack(song.title,song.artist),policy) ||
-                blocked.any { QueueBuilder.isSameRecording(it,song) }) return
-            val row=rows.firstOrNull { QueueBuilder.isSameRecording(it.song,song) } ?: Row(song).also { rows.add(it) }
+                blocked.contains(song)) return
+            val row=rows.getOrNull(rowIndex.rank(song)) ?: Row(song).also { rows.add(it); rowIndex.add(song) }
             if(fromNative) { if(row.n==null) row.n=index } else { if(row.s==null) row.s=index }
         }
         native.forEachIndexed { i,t -> insert(t,i,true) }

@@ -50,10 +50,50 @@ class NativeRadioRulesTest {
         }
     }
     @Test fun nativeFastPathKeepsStrictAndSyntheticCategoriesSeparate() {
-        assertTrue(NativeRadioRules.nativeFirst(true,false,"all",false))
-        assertTrue(NativeRadioRules.nativeFirst(true,false,"native-1-0",true))
-        assertFalse(NativeRadioRules.nativeFirst(true,true,"all",false))
-        assertFalse(NativeRadioRules.nativeFirst(true,false,"sa-discover",false))
-        assertFalse(NativeRadioRules.nativeFirst(false,false,"all",false))
+        assertTrue(NativeRadioRules.nativeFirst(false,"all",false))
+        assertTrue(NativeRadioRules.nativeFirst(false,"native-1-0",true))
+        assertFalse(NativeRadioRules.nativeFirst(true,"all",false))
+        assertFalse(NativeRadioRules.nativeFirst(false,"sa-discover",false))
+        assertFalse(NativeRadioRules.nativeFirst(false,"sa-known",false))
+    }
+    @Test fun nativeRefillUsesSameProviderWithoutSecondaryWait() = runBlocking {
+        assertTrue(NativeRadioRules.nativeFirst(false,"all",false))
+        var fallbackCalls=0
+        val rows=(1..12).map { "track$it" }
+        assertEquals(rows,NativeRadioRules.firstBatch(native={rows},fallback={fallbackCalls++; emptyList()}))
+        assertEquals(0,fallbackCalls)
+    }
+    @Test fun playablePartialBatchDefersExtraNetworkWork() {
+        assertTrue(NativeRadioRules.partialReady(true,1))
+        assertTrue(NativeRadioRules.partialReady(true,6))
+        assertFalse(NativeRadioRules.partialReady(true,0))
+        assertFalse(NativeRadioRules.partialReady(false,1))
+    }
+    @Test fun studioEditionWinsBeforeDuplicateVideo() {
+        val video=Song("v","Tema (Official Video)","A & B",null)
+        val audio=Song("a","Tema","B, A",null)
+        val next=Song("n","Otro tema","C",null)
+        assertEquals(listOf(audio,next),NativeRadioRules.ordered(listOf(video,audio,next),emptyList(),emptySet(),SmartRadioAudioPolicy()))
+    }
+    @Test fun mutableRecordingIndexMatchesOriginalComparison() {
+        val rows=listOf(Song("a","Tema","A & B",null),Song("b","Tema","C",null),
+            Song("c","Solo","",null),Song("d","Otro","D",null))
+        val candidates=rows+listOf(Song("v","Tema (Official Video)","B, A",null),
+            Song("u","Tema","",null),Song("x","Solo","X",null),Song("y","Tema","Z",null),
+            Song("a","Different","Z",null),Song("z","Nuevo","Z",null))
+        val index=SmartRadioRanker.RecordingIndex(emptyList())
+        rows.forEach(index::add)
+        candidates.forEach { candidate ->
+            val expected=rows.indexOfFirst { QueueBuilder.isSameRecording(it,candidate) }
+            assertEquals(if(expected<0) Int.MAX_VALUE else expected,index.rank(candidate))
+        }
+    }
+    @Test fun largeQueuePreservesUnheardNativeOrderAndRestoredCategories() {
+        val history=(0 until 2000).map { Song("h$it","Song $it","Artist $it",null) }
+        val repeated=history.takeLast(50).map { it.copy(videoId="video-"+it.videoId) }
+        val fresh=(2000 until 2030).map { Song("n$it","Song $it","Artist $it",null) }
+        val candidates=repeated+fresh+fresh
+        assertEquals(fresh,NativeRadioRules.ordered(candidates,history,emptySet(),SmartRadioAudioPolicy()))
+        assertEquals(fresh.take(12),RadioCategoryQueue.restore(candidates,history,12){true})
     }
 }

@@ -21,8 +21,11 @@ internal class NativeRadioException(val userMessage:String):java.io.IOException(
 
 internal object NativeRadioRules {
     // The native server order is the fast path, not input to a second network ranking.
-    fun nativeFirst(quickStart:Boolean, strict:Boolean, category:String, hasNativeFilter:Boolean):Boolean =
-        quickStart && !strict && (category == "all" || hasNativeFilter)
+    fun nativeFirst(strict:Boolean, category:String, hasNativeFilter:Boolean):Boolean =
+        !strict && (category == "all" || hasNativeFilter)
+
+    // Once a playable batch exists, defer further network work to the next refill.
+    fun partialReady(partial:Boolean, accepted:Int):Boolean = partial && accepted > 0
 
     suspend fun <T> firstBatch(native:suspend ()->List<T>, fallback:suspend ()->List<T>):List<T> {
         val ready=native()
@@ -35,11 +38,12 @@ internal object NativeRadioRules {
                 (seed.queueEntryId != null && current.queueEntryId != null && seed.queueEntryId != current.queueEntryId))
 
     fun ordered(rows: List<Song>, protected: List<Song>, disliked: Set<String>, policy: SmartRadioAudioPolicy): List<Song> {
-        val taken = protected.toMutableList()
+        val taken = SmartRadioRanker.RecordingIndex(protected)
         val out = ArrayList<Song>()
-        for (row in rows) {
-            if (row.videoId in disliked || !policy.acceptsEdition(row) ||
-                taken.any { QueueBuilder.isSameRecording(it, row) }) continue
+        // Prefer a playable studio edition before collapsing audio/video duplicates.
+        val ranked = if (policy.preferStudio || !policy.allowVideos) rows.sortedBy(policy::isVideo) else rows
+        for (row in ranked) {
+            if (row.videoId in disliked || !policy.acceptsEdition(row) || taken.contains(row)) continue
             out.add(row)
             taken.add(row)
         }
@@ -184,20 +188,24 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
         val snapshot=RadioPreferenceMemory.state.value
         val familiar = if(discovery || categoryId=="sa-known") ListeningStats.summary(ReplayPeriod.ALL_TIME).songs.map { it.song } else emptyList()
         val protected = existing + used.values + (if(discovery) familiar else emptyList())
-        val exposure=family.exposure(categoryId)
+        val nativeFirst = NativeRadioRules.nativeFirst(audioPolicy.strictGenre,categoryId,nativeFilter!=null)
         val disliked = LikeState.overrides.value.filterValues { it == LikeStatus.DISLIKE }.keys
         var cachedFallback=emptyList<Song>()
         if(quickStart) {
-            val cached=family.preview(mode,categoryId,audioPolicy).filter { song ->
-                song.videoId !in disliked && !RadioPreferenceMemory.blocked(song) &&
-                    audioPolicy.acceptsEdition(song) && (audioPolicy.allowVideos || !audioPolicy.isVideo(song)) &&
-                    protected.none { QueueBuilder.isSameRecording(it,song) } &&
-                    HybridRadioIntelligence.cachedStillEligible(seed,song,audioPolicy) &&
-                    (!discovery || RadioPreferenceMemory.rating(song)!=LikeStatus.LIKE)
-            }.take(limit)
+            val preview=family.preview(mode,categoryId,audioPolicy)
+            val cached=withContext(Dispatchers.Default) {
+                val taken=SmartRadioRanker.RecordingIndex(protected)
+                preview.filter { song ->
+                    song.videoId !in disliked && !RadioPreferenceMemory.blocked(song) &&
+                        audioPolicy.acceptsEdition(song) && (audioPolicy.allowVideos || !audioPolicy.isVideo(song)) &&
+                        !taken.contains(song) &&
+                        HybridRadioIntelligence.cachedStillEligible(seed,song,audioPolicy) &&
+                        (!discovery || RadioPreferenceMemory.rating(song)!=LikeStatus.LIKE)
+                }.take(limit)
+            }
             cachedFallback=cached
             if(snapshot.profile!=RadioPreferenceMemory.state.value.profile) return emptyList()
-            if(RecoveryRanking.cacheReady(cached.size,limit)) {
+            if((nativeFirst && cached.isNotEmpty()) || RecoveryRanking.cacheReady(cached.size,limit)) {
                 hybridLabel="BitChord · memoria de la estación"
                 return cached
             }
@@ -208,6 +216,7 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
         suspend fun hybridBatch():List<Song> {
         if(snapshot.profile!=RadioPreferenceMemory.state.value.profile) return emptyList()
         val cachedCatalog=family.catalog()
+        val exposure=family.exposure(categoryId)
         val (native,similar) = supervisorScope {
             // Deadlines live INSIDE the generators so an incomplete batch can
             // still return its accepted rows rather than being cancelled wholesale.
@@ -242,11 +251,11 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
         return result
         }
 
-        if(!NativeRadioRules.nativeFirst(quickStart,audioPolicy.strictGenre,categoryId,nativeFilter!=null))
-            return hybridBatch()
+        if(!nativeFirst) return hybridBatch()
         return NativeRadioRules.firstBatch(native = {
             val started=SystemClock.elapsedRealtime()
-            val batch=safe { nativeTracks(protected,minOf(6,limit),audioPolicy,4000L,true) }
+            val batch=safe { nativeTracks(protected,if(quickStart) minOf(6,limit) else minOf(12,limit),
+                audioPolicy,if(quickStart) 4000L else 8000L,quickStart,partial=true) }
             nativeAttempt=batch
             val currentMemory=RadioPreferenceMemory.state.value
             if(snapshot.profile!=currentMemory.profile) emptyList()
@@ -263,7 +272,7 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
                     if(snapshot.entries==RadioPreferenceMemory.state.value.entries &&
                         snapshot.profile==RadioPreferenceMemory.state.value.profile)
                         family.remember(mode,categoryId,audioPolicy,ready)
-                    android.util.Log.i("SmartRadio","first-native category=$categoryId accepted=${ready.size} latencyMs=${SystemClock.elapsedRealtime()-started}")
+                    android.util.Log.i("SmartRadio","native-batch category=$categoryId quick=$quickStart accepted=${ready.size} latencyMs=${SystemClock.elapsedRealtime()-started}")
                 }
                 if(snapshot.profile==RadioPreferenceMemory.state.value.profile) ready else emptyList()
             }
@@ -280,7 +289,7 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
             else -> false
         }
     }
-    private suspend fun nativeTracks(existing: List<Song>,limit:Int,audioPolicy:SmartRadioAudioPolicy,budgetMs:Long=30000L,quickStart:Boolean=false):List<Song> {
+    private suspend fun nativeTracks(existing: List<Song>,limit:Int,audioPolicy:SmartRadioAudioPolicy,budgetMs:Long=30000L,quickStart:Boolean=false,partial:Boolean=false):List<Song> {
         val deadline = SystemClock.elapsedRealtime() + budgetMs
         fun remaining() = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
         suspend fun <T> request(maxMs: Long = 4000L, block: suspend () -> T): T? {
@@ -326,6 +335,7 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
         val disliked = ratings.filterValues { it == LikeStatus.DISLIKE }.keys
         val protected = existing + used.values + seed
         val selected = ArrayList<Song>()
+        val selectedIndex=withContext(Dispatchers.Default) { SmartRadioRanker.RecordingIndex(protected) }
         var conversions = 0
         var pages = 0
         var expandedThisBatch=false
@@ -336,16 +346,13 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
             val eligible = withContext(Dispatchers.Default) {
                 NativeRadioRules.ordered(snapshot, protected + selected, disliked, audioPolicy)
             }
-            // Resolve catalogue audio first; serial video conversions must not
-            // delay every already playable studio track behind them.
-            val ordered=if(audioPolicy.preferStudio || !audioPolicy.allowVideos)
-                eligible.sortedBy(audioPolicy::isVideo) else eligible
-            for (original in ordered) {
+            for (original in eligible) {
                 if (selected.size >= limit || remaining() <= 0) break
                 examined.add(original.videoId)
                 var song = original
                 if (audioPolicy.isVideo(song) && (audioPolicy.preferStudio || !audioPolicy.allowVideos)) {
-                    if(quickStart && selected.size>=minOf(4,limit)) break
+                    if(NativeRadioRules.partialReady(partial,selected.size) ||
+                        (quickStart && selected.size>=minOf(4,limit))) break
                     val cached = YtMusicRepository.cachedAudioVersion(song.videoId)
                     val audio = cached ?: if (conversions < 4) {
                         conversions++
@@ -361,12 +368,13 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
                     }
                 }
                 if (song.videoId in disliked || RadioPreferenceMemory.blocked(song) || !audioPolicy.acceptsEdition(song)) continue
-                val duplicate = withContext(Dispatchers.Default) {
-                    (protected + selected).any { QueueBuilder.isSameRecording(it, song) }
+                val added = withContext(Dispatchers.Default) {
+                    if (selectedIndex.contains(song)) false else { selectedIndex.add(song); true }
                 }
-                if (!duplicate) selected.add(song)
+                if (added) selected.add(song)
             }
             if (selected.size >= limit || remaining() <= 0 ||
+                NativeRadioRules.partialReady(partial,selected.size) ||
                 (quickStart && selected.size>=minOf(4,limit))) break
             val token = continuation?.takeIf { it !in visited }
             if(token==null) {

@@ -7,10 +7,11 @@ internal object RadioCategoryQueue {
         allowed:(Song)->Boolean):List<Song> {
         if(limit<=0) return emptyList()
         val out=ArrayList<Song>()
+        val taken=SmartRadioRanker.RecordingIndex(protected)
         for(song in pending) {
-            if(!allowed(song) || protected.any { QueueBuilder.isSameRecording(it,song) } ||
-                out.any { QueueBuilder.isSameRecording(it,song) }) continue
+            if(!allowed(song) || taken.contains(song)) continue
             out.add(song)
+            taken.add(song)
             if(out.size>=limit) break
         }
         return out
