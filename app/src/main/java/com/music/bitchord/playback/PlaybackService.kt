@@ -1438,7 +1438,22 @@ class PlaybackService : MediaLibraryService() {
         radioDj = com.music.bitchord.playback.dj.RadioDj(this)
         radioDjJob = scope.launch {
             while (true) {
-                runCatching { radioDj?.tick(player, !speakers.active && !ListenTogether.state.value.inParty && AppSettings.bitPerfectMode.value == BitPerfectMode.OFF && crossfade?.isTransitioning() != true && versionSwapJob?.isActive != true) }
+                val blocked = when {
+                    speakers.active -> "Salida remota (Cast)"
+                    ListenTogether.state.value.inParty -> "Escucha compartida"
+                    AppSettings.bitPerfectMode.value != BitPerfectMode.OFF -> "Bit-perfect activo: desactívalo para mezclar voz y música"
+                    crossfade?.isDjAudioBusy() == true -> "Esperando fin de mezcla AutoMix"
+                    versionSwapJob?.isActive == true -> "Esperando cambio de fuente"
+                    else -> null
+                }
+                try {
+                    val raw = player
+                    radioDj?.tick(raw, raw?.currentMediaItem?.queueEntryId, blocked)
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) {
+                    android.util.Log.w("RadioDj", "Automatic trigger failed", e)
+                    radioDj?.reportFailure(e.javaClass.simpleName)
+                }
                 delay(250L)
             }
         }
@@ -2585,7 +2600,7 @@ class PlaybackService : MediaLibraryService() {
             // The listener's speed, not the active player's: straight after an
             // Advanced Automix blend the active player is still easing off its
             // beatmatch stretch, and copying that would keep it for good.
-            standbyPlayer.setPlaybackSpeed(AppSettings.playbackSpeed.value)
+            standbyPlayer.applyStudioRate()
             standbyPlayer.volume = 0f
             standbyPlayer.setMediaItems(newItems, currentIndex, alignedStartPos)
             spareLoudness().track(mediaId, nextMediaIdOf(standbyPlayer))
@@ -4392,7 +4407,6 @@ class PlaybackService : MediaLibraryService() {
         alreadyAudible: Boolean = false,
     ) {
         val exoPlayer = player ?: return
-        radioDj?.onTrackChanged()
         syncBoundedContextCursor(exoPlayer, mediaItem)
         if (boundedContextWindow != null && !ListenTogether.state.value.inParty) {
             saveBoundedContextSnapshot(exoPlayer)
@@ -7697,7 +7711,10 @@ class PlaybackService : MediaLibraryService() {
             // them for the same reason: it belongs to the listener and
             // the whole session, while the transition filter belongs to
             // one handoff and has to have the last word on it.
-            val dspChain = DspChain(spatial, equalizer, transition, loudness)
+            val studio = com.music.bitchord.playback.audio.StudioAudioProcessor {
+                AppSettings.audioStudio.value.effective(AppSettings.bitPerfectMode.value != BitPerfectMode.OFF)
+            }
+            val dspChain = DspChain(spatial, equalizer, transition, loudness, studio)
             val precision = PrecisionAudioSink(
                 delegate = defaultSink,
                 dspChain = dspChain,
@@ -7723,7 +7740,7 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun applySettings(player: ExoPlayer) {
         player.skipSilenceEnabled = AppSettings.skipSilence.value
-        player.setPlaybackSpeed(AppSettings.playbackSpeed.value)
+        player.applyStudioRate()
         // Restore persisted shuffle and repeat states on startup. Assign both
         // values: Android can destroy and recreate the service while retaining
         // this process, so QueueShuffle's process-wide object may still hold
@@ -8144,9 +8161,12 @@ class PlaybackService : MediaLibraryService() {
             // raw value over it would drop the incoming track back to its own
             // tempo halfway through a blend. The controller re-reads the setting
             // when it restores the rate, so the change still lands.
-            AppSettings.playbackSpeed.collect { speed ->
-                if (crossfade?.isTransitioning() == true) return@collect
-                crossfade?.applyPlaybackSpeed(speed) ?: eachPlayer { it.setPlaybackSpeed(speed) }
+            combine(AppSettings.playbackSpeed, AppSettings.audioStudio, AppSettings.bitPerfectMode) { _, _, _ ->
+                studioPlaybackParameters()
+            }.distinctUntilChanged().collect { params ->
+                if (crossfade?.isTransitioning() == true && AppSettings.bitPerfectMode.value == BitPerfectMode.OFF) return@collect
+                if (AppSettings.bitPerfectMode.value != BitPerfectMode.OFF) eachPlayer { it.applyStudioRate() }
+                else crossfade?.applyPlaybackSpeed(params.speed) ?: eachPlayer { it.applyStudioRate(params.speed) }
             }
         }
         scope.launch {
@@ -8564,7 +8584,7 @@ class PlaybackService : MediaLibraryService() {
         // track that had already been put back on the listener's own tempo.
         // The setting is what the track plays at for all but the handoff, so
         // it is both the honest tag and the right divisor for the countdown.
-        val speed = AppSettings.playbackSpeed.value
+        val speed = studioBaseSpeed()
         val audioQuality = discordAudioQualityLine(NerdStats.current.value)
             .takeIf { AppSettings.discordShowAudioQuality.value }
 

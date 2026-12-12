@@ -25,7 +25,9 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 internal object DjVoice {
-    val providers = listOf("android", "fish", "eleven", "openai")
+    val providers = listOf("android", "fish")
+    internal fun supportedProvider(saved: String?, fishConfigured: Boolean): String =
+        if (saved in providers) saved!! else if (fishConfigured) "fish" else "android"
     fun prefs(context: Context) = context.getSharedPreferences("radio_dj", Context.MODE_PRIVATE)
     fun key(context: Context, provider: String): String = AuthStore(context).settingSecret("dj_" + provider).orEmpty()
     fun setKey(context: Context, provider: String, key: String?) = AuthStore(context).setSettingSecret("dj_" + provider, key)
@@ -33,7 +35,14 @@ internal object DjVoice {
     fun musicPercent(context: Context): Int = prefs(context).let {
         it.getInt("musicPercent", 100 - it.getInt("duck", 90)).coerceIn(0, 100)
     }
-    fun provider(context: Context): String = prefs(context).getString("provider", "android").orEmpty().takeIf { it in providers } ?: "android"
+    fun provider(context: Context): String {
+        val pref = prefs(context)
+        val saved = pref.getString("provider", "android")
+        val selected = if (saved in providers) saved!! else supportedProvider(saved,
+            !pref.getString("fish_voice", "").isNullOrBlank() && key(context, "fish").isNotBlank())
+        if (saved != selected) pref.edit().putString("provider", selected).apply()
+        return selected
+    }
     fun speed(context: Context): Float = prefs(context).getFloat("speed", 1f).coerceIn(0.7f, 1.4f)
     fun gain(context: Context): Int = prefs(context).getInt("gainDb", 0).coerceIn(0, 12)
 
@@ -93,15 +102,11 @@ internal object DjVoice {
 
     /** Only official HTTPS endpoints; never send a credential to redirects. */
     suspend fun cloud(context: Context, provider: String, message: String, cache: Boolean = false): File = withContext(Dispatchers.IO) {
+        require(provider == "fish") { "Proveedor de voz no disponible" }
         val pref = prefs(context)
-        val voice = pref.getString(provider + "_voice", "").orEmpty().trim()
+        val voice = pref.getString("fish_voice", "").orEmpty().trim()
         require(voice.isNotBlank()) { "Falta el ID de voz" }
-        val model = when (provider) {
-            "fish" -> "s3-pro-free"
-            "eleven" -> pref.getString("eleven_model", "eleven_multilingual_v2").orEmpty()
-            "openai" -> pref.getString("openai_model", "tts-1").orEmpty()
-            else -> error("Proveedor no válido")
-        }
+        val model = "s3-pro-free"
         val cacheDir = File(context.cacheDir, "dj-fish").apply { mkdirs() }
         val digest = MessageDigest.getInstance("SHA-256").digest((provider + "|" + model + "|" + voice + "|" + message).toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
         val saved = File(cacheDir, digest + ".mp3")
@@ -111,19 +116,8 @@ internal object DjVoice {
         }
         val secret = key(context, provider)
         require(secret.isNotBlank()) { "Falta la clave API" }
-        val endpoint = when (provider) {
-            "fish" -> "https://api.fish.audio/v1/tts"
-            "eleven" -> {
-                require(voice.matches(Regex("[A-Za-z0-9_-]{1,128}"))) { "ID de voz no válido" }
-                "https://api.elevenlabs.io/v1/text-to-speech/" + voice
-            }
-            else -> "https://api.openai.com/v1/audio/speech"
-        }
-        val payload = when (provider) {
-            "fish" -> JSONObject().put("text", message).put("reference_id", voice).put("format", "mp3")
-            "eleven" -> JSONObject().put("text", message).put("model_id", model)
-            else -> JSONObject().put("input", message).put("model", model).put("voice", voice).put("response_format", "mp3")
-        }
+        val endpoint = "https://api.fish.audio/v1/tts"
+        val payload = JSONObject().put("text", message).put("reference_id", voice).put("format", "mp3")
         val output = File.createTempFile("dj-api-", ".mp3", context.cacheDir)
         val conn = URL(endpoint).openConnection() as HttpURLConnection
         try {
@@ -134,9 +128,8 @@ internal object DjVoice {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json")
             conn.setRequestProperty("Accept", "audio/mpeg")
-            if (provider == "eleven") conn.setRequestProperty("xi-api-key", secret)
-            else conn.setRequestProperty("Authorization", "Bearer " + secret)
-            if (provider == "fish") conn.setRequestProperty("model", model)
+            conn.setRequestProperty("Authorization", "Bearer " + secret)
+            conn.setRequestProperty("model", model)
             conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
             val status = conn.responseCode
             check(status in 200..299) { "Error de voz API (HTTP " + status + ")" }
@@ -201,9 +194,9 @@ internal object DjVoice {
                                 } }.getOrNull()
                             }
                             mp.setVolume(1f, 1f)
-                            onStart()
                             mp.playbackParams = PlaybackParams().setSpeed(speed(context)).setPitch(1f)
                             mp.start()
+                            onStart()
                         } catch (e: Exception) {
                             if (continuation.isActive) continuation.resumeWithException(e)
                         }

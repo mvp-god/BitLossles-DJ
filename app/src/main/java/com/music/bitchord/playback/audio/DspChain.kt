@@ -36,6 +36,7 @@ class DspChain(
     val equalizer: EqualizerProcessor = EqualizerProcessor(),
     val transition: TransitionFilterProcessor = TransitionFilterProcessor(),
     val loudness: LoudnessProcessor = LoudnessProcessor(),
+    val studio: StudioAudioProcessor = StudioAudioProcessor(),
 ) : FloatAudioProcessor {
 
     private var currentSampleRate: Int = 0
@@ -47,11 +48,13 @@ class DspChain(
         equalizer.configure(sampleRate, channelCount)
         transition.configure(sampleRate, channelCount)
         loudness.configure(sampleRate, channelCount)
+        studio.configure(sampleRate, channelCount)
     }
 
     /** A new track has begun gaplessly on this sink; see [LoudnessProcessor.onStreamBoundary]. */
     fun onStreamBoundary() {
         loudness.onStreamBoundary()
+        studio.flush()
     }
 
     override fun process(block: AudioBlock) {
@@ -80,6 +83,7 @@ class DspChain(
         spatial.process(block)
         equalizer.process(block)
         transition.process(block)
+        studio.process(block)
         // The equaliser leaves its overs in place for the stages after it to
         // see; the loudness stage's limiter is what catches whatever survives.
         // Spatial width, transition filtering and echo can all push the mix
@@ -89,7 +93,7 @@ class DspChain(
             spatialEnabled = spatial.enabled,
             transitionFiltering = transition.isFiltering,
             echoEngaged = transition.isEchoing,
-        )
+        ) || studio.active
 
         loudness.process(block)
     }
@@ -100,6 +104,7 @@ class DspChain(
         equalizer.flush()
         transition.flush()
         loudness.flush()
+        studio.flush()
     }
 
     override fun reset() {
@@ -108,6 +113,7 @@ class DspChain(
         equalizer.reset()
         transition.reset()
         loudness.reset()
+        studio.reset()
     }
 
     companion object {

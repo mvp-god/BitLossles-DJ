@@ -129,6 +129,7 @@ internal fun bitExactVerdict(
     spatialActive: Boolean,
     bluetooth: Boolean = false,
     bluetoothCodec: String? = null,
+    studioActive: Boolean = false,
 ): String = when {
     // Not a fault to fix: there is no DSD output path (native DSD or DoP)
     // here, so the PCM conversion is a deviation every DSD track carries,
@@ -147,6 +148,7 @@ internal fun bitExactVerdict(
     bitPerfect.active && bitPerfect.exact ->
         "Unverified — Android mixer request"
     bitPerfect.active -> "No — source isn't lossless PCM"
+    studioActive -> "No — Audio Studio / playback processing"
     loudnessActive -> "No — loudness normalization"
     eqActive -> "No — equalizer"
     spatialActive -> "No — spatial audio"
@@ -186,6 +188,9 @@ fun AudioPipelineDialog(
     val eqPreset by AppSettings.equalizerPreset.collectAsStateWithLifecycle()
     val spatialAudio by AppSettings.spatialAudio.collectAsStateWithLifecycle()
     val loudnessNormalization by AppSettings.loudnessNormalization.collectAsStateWithLifecycle()
+    val studio by AppSettings.audioStudio.collectAsStateWithLifecycle()
+    val studioSpeed by AppSettings.playbackSpeed.collectAsStateWithLifecycle()
+    val studioBitMode by AppSettings.bitPerfectMode.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -471,6 +476,8 @@ fun AudioPipelineDialog(
                         loudnessActive = loudnessNormalization && outputStatus.loudnessGainDb != null,
                         eqActive = eqEnabled,
                         spatialActive = spatialAudio,
+                        studioActive = studioBitMode == com.music.bitchord.data.settings.BitPerfectMode.OFF &&
+                            (studio.dspActive || studioSpeed != 1f || studio.pitch(studioSpeed) != 1f),
                         bluetooth = outputStatus.routeKind == AudioRouting.Kind.BLUETOOTH,
                         bluetoothCodec = outputStatus.bluetoothTelemetry?.codecName,
                     ),

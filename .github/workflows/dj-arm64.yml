@@ -1,10 +1,9 @@
-name: BitChord DJ ARM64
+name: BitChord DJ Clean ARM64
 
 on:
   push:
     branches:
-      - feature/locutor-fm
-  workflow_dispatch:
+      - feature/clean-dj-studio
 
 permissions:
   contents: read
@@ -40,7 +39,33 @@ jobs:
           if [ ! -f "$sdk_root/platforms/android-37/android.jar" ] && [ ! -f "$sdk_root/platforms/android-37.0/android.jar" ]; then
             "$sdkmanager" --sdk_root="$sdk_root" --channel=3 --install "platforms;android-37.0"
           fi
-          "$sdkmanager" --sdk_root="$sdk_root" --install "cmake;3.22.1"
+          # Install and validate the exact NDK before Gradle configures :app.
+          ndk_version=27.0.12077973
+          ndk_dir="$sdk_root/ndk/$ndk_version"
+          ndk_ready() {
+            test -f "$ndk_dir/source.properties" &&
+              grep -Eq '^Pkg.Revision[[:space:]]*=[[:space:]]*27\.0\.12077973[[:space:]]*$' "$ndk_dir/source.properties" &&
+              test -x "$ndk_dir/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" &&
+              test -f "$ndk_dir/build/cmake/android.toolchain.cmake"
+          }
+          if ! ndk_ready; then
+            for attempt in 1 2 3; do
+              echo "Installing NDK $ndk_version (attempt $attempt/3)"
+              rm -rf -- "$ndk_dir"
+              if "$sdkmanager" --sdk_root="$sdk_root" --install "ndk;$ndk_version" && ndk_ready; then
+                break
+              fi
+              if [ "$attempt" -lt 3 ]; then sleep "$((attempt * 20))"; fi
+            done
+          fi
+          if ! ndk_ready; then
+            echo "::error::Required NDK $ndk_version could not be installed or validated"
+            exit 1
+          fi
+          cat "$ndk_dir/source.properties"
+          if [ ! -x "$sdk_root/cmake/3.22.1/bin/cmake" ]; then
+            "$sdkmanager" --sdk_root="$sdk_root" --install "cmake;3.22.1"
+          fi
           ls -l "$sdk_root/platforms"
           if [ ! -e "$sdk_root/platforms/android-37" ] && [ -f "$sdk_root/platforms/android-37.0/android.jar" ]; then
             ln -s android-37.0 "$sdk_root/platforms/android-37"
@@ -48,6 +73,35 @@ jobs:
           chmod +x gradlew
       - name: Unit tests
         run: ./gradlew :app:testDevDebugUnitTest -Pbitchord.bundleWear=false --stacktrace
+      - name: Verify clean source and test reports before APK
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          forbidden = {"SmartRadioStation.kt", "SmartRadioSession.kt", "SmartRadioMode.kt",
+                       "SmartRadioAudioPolicy.kt", "SmartRadioAudioPreferences.kt",
+                       "SmartRadioAudioSettings.kt", "SmartRadioRanker.kt",
+                       "ExternalRadioStation.kt", "LastFmRadioStation.kt", "NativeRadioQuality.kt",
+                       "HybridRadioIntelligence.kt", "RecoveryRanking.kt", "RadioCategoryQueue.kt",
+                       "SoundalikeRadioStation.kt", "RadioPreferenceMemory.kt", "RadioPreferenceMerge.kt",
+                       "NeuralRadioMemory.kt", "AdaptiveFeedbackLedger.kt"}
+          for path in pathlib.Path(".").rglob("*.kt"):
+              if ".git" in path.parts or "build" in path.parts or ".gradle" in path.parts: continue
+              assert path.name not in forbidden, f"Unexpected recommendation extension: {path}"
+          reports = list(pathlib.Path("app/build/test-results/testDevDebugUnitTest").glob("TEST-*.xml"))
+          assert reports, "No unit test reports"
+          roots = [ET.parse(p).getroot() for p in reports]
+          total = sum(int(x.attrib.get("tests","0")) for x in roots)
+          errors = sum(int(x.attrib.get("errors","0")) + int(x.attrib.get("failures","0")) for x in roots)
+          assert total > 0 and errors == 0, (total, errors)
+          cases = [case for root in roots for case in root.findall(".//testcase")
+                   if not any(case.find(tag) is not None for tag in ("failure","error","skipped"))]
+          required = {"DjAnnouncementGateTest", "DjMusicGainTest", "PhraseCycleTest",
+                      "StudioAudioProcessorTest", "DjProviderTest"}
+          actual = {c.attrib.get("classname","").split(".")[-1] for c in cases}
+          assert required <= actual, "Missing required test classes: " + str(required - actual)
+          print(f"Clean source verified; {total} tests, zero failures/errors, required DJ and Studio suites passed.")
+          PY
       - name: Build phone APK
         run: ./gradlew :app:assembleDevDebug -Pbitchord.bundleWear=false --stacktrace
       - name: Select ARM64 and verify signature
@@ -64,7 +118,7 @@ jobs:
           unzip -t "output/BitChord DJ.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: BitChord-DJ-ARM64
+          name: BitChord-DJ-Clean-ARM64
           path: output/BitChord DJ.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

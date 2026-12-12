@@ -1,0 +1,3 @@
+# Audio Studio experimental
+
+Opt-in local Float32 compression, gain and lightweight room ambience before the existing peak limiter. Normalization remains separate. Tempo and pitch use Media3; AutoMix preserves user pitch while using effective tempo, and LoopMix rejects custom pitch. Bit-perfect mode bypasses the new DSP and enforces unity playback parameters even on fallback outputs. Settings are preserved. No claim of lossless processing with effects enabled. Device testing required, particularly float output and automatic transitions. Graphics are illustrative, not live waveforms. Isolated from the working smart-radio branch.
