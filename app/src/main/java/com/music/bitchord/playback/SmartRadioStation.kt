@@ -20,6 +20,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class NativeRadioException(val userMessage:String):java.io.IOException(userMessage)
 
 internal object NativeRadioRules {
+    // The native server order is the fast path, not input to a second network ranking.
+    fun nativeFirst(quickStart:Boolean, strict:Boolean, category:String, hasNativeFilter:Boolean):Boolean =
+        quickStart && !strict && (category == "all" || hasNativeFilter)
+
+    suspend fun <T> firstBatch(native:suspend ()->List<T>, fallback:suspend ()->List<T>):List<T> {
+        val ready=native()
+        return if(ready.isNotEmpty()) ready else fallback()
+    }
+
     fun newAnchor(seed: Song, current: Song): Boolean =
         current.queueTier != com.music.bitchord.data.model.QueueTier.AUTOPLAY &&
             (seed.videoId != current.videoId ||
@@ -195,11 +204,14 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
         }
         suspend fun safe(block:suspend ()->List<Song>):List<Song> = try { block() }
             catch(e:CancellationException) { throw e } catch(_:Exception) { emptyList() }
+        var nativeAttempt:List<Song>?=null
+        suspend fun hybridBatch():List<Song> {
+        if(snapshot.profile!=RadioPreferenceMemory.state.value.profile) return emptyList()
         val cachedCatalog=family.catalog()
         val (native,similar) = supervisorScope {
             // Deadlines live INSIDE the generators so an incomplete batch can
             // still return its accepted rows rather than being cancelled wholesale.
-            val n=async { safe { nativeTracks(protected, if(quickStart) 18 else maxOf(32,limit),audioPolicy,
+            val n=async { nativeAttempt ?: safe { nativeTracks(protected, if(quickStart) 18 else maxOf(32,limit),audioPolicy,
                 if(quickStart) 9000L else 16000L,quickStart) } }
             val a=async { safe {
                 val soundCategory=if(nativeFilter!=null) "all" else categoryId
@@ -228,6 +240,34 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
         if(snapshot.entries==latest.entries) family.remember(mode,categoryId,audioPolicy,result)
         android.util.Log.i("SmartRadio","category=$categoryId native=${native.size} soundalike=${similar.size} accepted=${selected.size} strict=${audioPolicy.strictGenre}")
         return result
+        }
+
+        if(!NativeRadioRules.nativeFirst(quickStart,audioPolicy.strictGenre,categoryId,nativeFilter!=null))
+            return hybridBatch()
+        return NativeRadioRules.firstBatch(native = {
+            val started=SystemClock.elapsedRealtime()
+            val batch=safe { nativeTracks(protected,minOf(6,limit),audioPolicy,4000L,true) }
+            nativeAttempt=batch
+            val currentMemory=RadioPreferenceMemory.state.value
+            if(snapshot.profile!=currentMemory.profile) emptyList()
+            else {
+                val ready=withContext(Dispatchers.Default) {
+                    batch.filter { song ->
+                        !RadioPreferenceMemory.blocked(song) &&
+                            HybridRadioIntelligence.cachedStillEligible(seed,song,audioPolicy) &&
+                            (!discovery || RadioPreferenceMemory.rating(song)!=LikeStatus.LIKE)
+                    }.take(limit)
+                }
+                if(ready.isNotEmpty()) {
+                    hybridLabel="YouTube Music · radio nativa"
+                    if(snapshot.entries==RadioPreferenceMemory.state.value.entries &&
+                        snapshot.profile==RadioPreferenceMemory.state.value.profile)
+                        family.remember(mode,categoryId,audioPolicy,ready)
+                    android.util.Log.i("SmartRadio","first-native category=$categoryId accepted=${ready.size} latencyMs=${SystemClock.elapsedRealtime()-started}")
+                }
+                if(snapshot.profile==RadioPreferenceMemory.state.value.profile) ready else emptyList()
+            }
+        }, fallback = { hybridBatch() })
     }
 
     private var appliedNativeCategory=false
