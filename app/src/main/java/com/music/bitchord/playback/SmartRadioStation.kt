@@ -42,6 +42,25 @@ internal object NativeRadioRules {
 internal class SmartRadioFamily(private val seed:Song) {
     val soundalike=SoundalikeRadioStation(seed)
     private val rootTracks=LinkedHashMap<String,Song>()
+    private val exposed=LinkedHashMap<String,LinkedHashSet<String>>()
+    private var exposureProfile=RadioPreferenceMemory.state.value.profile
+    private fun checkProfile() {
+        val profile=RadioPreferenceMemory.state.value.profile
+        if(profile!=exposureProfile) { exposed.clear(); previews.clear(); exposureProfile=profile }
+    }
+    fun exposure(category:String):Map<String,Int> {
+        checkProfile()
+        val counts=HashMap<String,Int>()
+        for((id,keys) in exposed) if(id!=category) for(key in keys) counts[key]=(counts[key]?:0)+1
+        return counts
+    }
+    fun noteExposure(category:String,songs:List<Song>) {
+        checkProfile()
+        val keys=exposed.getOrPut(category) { linkedSetOf() }
+        for(song in songs) { val key=RecoveryRanking.key(song.artist,song.title); keys.remove(key); keys.add(key) }
+        while(keys.size>60) keys.remove(keys.first())
+        while(exposed.size>12) exposed.remove(exposed.keys.first())
+    }
     fun noteRoot(songs:List<Song>) {
         // Freeze the artist circle after the first 40 accepted general-radio rows.
         for(song in songs) {
@@ -55,7 +74,7 @@ internal class SmartRadioFamily(private val seed:Song) {
     private data class PageKey(val seedId:String,val filter:InnertubeParser.RadioFilter?,val video:Boolean,val audio:Boolean)
     private data class TimedPage(val time:Long,val page:InnertubeParser.RadioPage)
     private val pages=LinkedHashMap<PageKey,TimedPage>()
-    private data class PreviewKey(val mode:SmartRadioMode,val category:String,val policy:SmartRadioAudioPolicy)
+    private data class PreviewKey(val mode:SmartRadioMode,val category:String,val policy:SmartRadioAudioPolicy,val profile:String,val ratings:Map<*,*>)
     private data class TimedPreview(val time:Long,val songs:List<Song>)
     private val previews=LinkedHashMap<PreviewKey,TimedPreview>()
     suspend fun page(seedId:String,filter:InnertubeParser.RadioFilter?,video:Boolean,audio:Boolean,
@@ -71,15 +90,20 @@ internal class SmartRadioFamily(private val seed:Song) {
         }
         return value
     }
+    private fun previewKey(mode:SmartRadioMode,category:String,policy:SmartRadioAudioPolicy):PreviewKey {
+        checkProfile()
+        val p=RadioPreferenceMemory.state.value
+        return PreviewKey(mode,category,policy,p.profile,p.entries)
+    }
     fun preview(mode:SmartRadioMode,category:String,policy:SmartRadioAudioPolicy):List<Song> =
-        previews[PreviewKey(mode,category,policy)]?.takeIf {
+        previews[previewKey(mode,category,policy)]?.takeIf {
             SystemClock.elapsedRealtime()-it.time<300_000L
         }?.songs.orEmpty()
     fun remember(mode:SmartRadioMode,category:String,policy:SmartRadioAudioPolicy,songs:List<Song>) {
         if(songs.isEmpty()) return
-        val k=PreviewKey(mode,category,policy)
+        val k=previewKey(mode,category,policy)
         val combined=ArrayList<Song>()
-        for(song in preview(mode,category,policy)+songs) {
+        for(song in songs+preview(mode,category,policy)) {
             if(combined.none { QueueBuilder.isSameRecording(it,song) }) combined.add(song)
             if(combined.size>=60) break
         }
@@ -124,6 +148,7 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
         songs.forEach { used[it.videoId] = it }
         if(soundalikeActive) {
             soundalike.noteQueued(songs)
+            family.noteExposure(categoryId,songs)
             if(categoryId=="all") family.noteRoot(songs)
         }
         // Keep a bounded recent record in addition to the live queue.
@@ -147,17 +172,20 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
             return nativeTracks(existing,limit,audioPolicy).filterNot(RadioPreferenceMemory::blocked)
         }
         val discovery = categoryId == "sa-discover" || mode == SmartRadioMode.DISCOVER
-        val known = if(discovery) ListeningStats.summary(ReplayPeriod.ALL_TIME).songs.map { it.song } else emptyList()
-        val protected = existing + used.values + known
+        val snapshot=RadioPreferenceMemory.state.value
+        val familiar = if(discovery || categoryId=="sa-known") ListeningStats.summary(ReplayPeriod.ALL_TIME).songs.map { it.song } else emptyList()
+        val protected = existing + used.values + if(discovery) familiar else emptyList()
+        val exposure=family.exposure(categoryId)
         val disliked = LikeState.overrides.value.filterValues { it == LikeStatus.DISLIKE }.keys
         if(quickStart) {
             val cached=family.preview(mode,categoryId,audioPolicy).filter { song ->
                 song.videoId !in disliked && !RadioPreferenceMemory.blocked(song) &&
                     audioPolicy.acceptsEdition(song) && (audioPolicy.allowVideos || !audioPolicy.isVideo(song)) &&
                     protected.none { QueueBuilder.isSameRecording(it,song) } &&
-                    HybridRadioIntelligence.cachedStillEligible(seed,song,audioPolicy)
+                    HybridRadioIntelligence.cachedStillEligible(seed,song,audioPolicy) &&
+                    (!discovery || RadioPreferenceMemory.rating(song)!=LikeStatus.LIKE)
             }.take(limit)
-            if(cached.size>=minOf(4,limit)) {
+            if(RecoveryRanking.cacheReady(cached.size,limit)) {
                 hybridLabel="BitChord · memoria de la estación"
                 return cached
             }
@@ -189,8 +217,10 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
             else -> "BitChord · sin coincidencias"
         }
         val selected=HybridRadioIntelligence.select(seed, native, similar, protected, disliked, categoryId,
-            audioPolicy,limit,nativeFilter!=null,quickStart,appliedNativeCategory)
-        family.remember(mode,categoryId,audioPolicy,selected)
+            audioPolicy,limit,nativeFilter!=null,quickStart,appliedNativeCategory,familiar,exposure)
+        val latest=RadioPreferenceMemory.state.value
+        if(snapshot.profile!=latest.profile) return emptyList()
+        if(snapshot.entries==latest.entries) family.remember(mode,categoryId,audioPolicy,selected)
         android.util.Log.i("SmartRadio","category=$categoryId native=${native.size} soundalike=${similar.size} accepted=${selected.size} strict=${audioPolicy.strictGenre}")
         return selected
     }
