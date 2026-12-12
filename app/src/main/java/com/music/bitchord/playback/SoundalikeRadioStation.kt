@@ -29,13 +29,15 @@ internal object SoundalikeCategories {
     fun isLocal(id: String) = id != "all" && id in labels
 }
 internal data class SoundalikeTrack(val title:String, val artist:String, val isrc:String = "", val match:Int? = null) {
-    val identity get() = SoundalikeRules.key(artist) + "|" + SoundalikeRules.key(title)
-    val id get() = isrc.uppercase(Locale.ROOT).replace("-", "").takeIf { it.matches(Regex("[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")) } ?: identity
+    val identity = SoundalikeRules.key(artist) + "|" + SoundalikeRules.key(title)
+    val id = isrc.uppercase(Locale.ROOT).replace("-", "").takeIf { it.matches(Regex("[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")) } ?: identity
 }
 internal object SoundalikeRules {
+    private val combiningMarks=Regex("\\p{M}+")
+    private val nonAlphanumeric=Regex("[^\\p{L}\\p{N}]+")
     fun key(value: String) = Normalizer.normalize(value, Normalizer.Form.NFD)
-        .lowercase(Locale.ROOT).replace(Regex("\\p{M}+"), "")
-        .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+        .lowercase(Locale.ROOT).replace(combiningMarks, "")
+        .replace(nonAlphanumeric, " ").trim()
     private fun stem(title:String) = key(title).replace(Regex("^(?:i just )?(?=died? in your arms)"), "")
         .replace(Regex(" (?:tonight|remastered(?: [0-9]{4})?|album version|radio edit)$"), "")
     fun equivalent(title:String,other:String) = key(title) == key(other)
@@ -81,7 +83,7 @@ internal object SoundalikeRules {
             "sa-similar" -> eligibleMain to listeners.filter { it.id in mainIds }
             else -> eligibleMain to listeners
         }
-        val weights=when(category) { "sa-similar" -> 0.85 to 0.15; "sa-known" -> 0.10 to 0.90; "sa-discover" -> 0.80 to 0.20; else -> 0.35 to 0.65 }
+        val weights=when(category) { "sa-similar" -> 0.85 to 0.15; "sa-known" -> 0.10 to 0.90; "sa-discover" -> 0.65 to 0.35; else -> 0.35 to 0.65 }
         val scores=linkedMapOf<String,Double>()
         val rows=linkedMapOf<String,SoundalikeTrack>()
         val extra=if(category=="sa-known") emptyList() else bestEligible(main,listeners,best)
