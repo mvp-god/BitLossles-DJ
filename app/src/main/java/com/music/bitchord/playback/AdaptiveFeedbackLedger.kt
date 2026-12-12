@@ -57,6 +57,7 @@ internal class AdaptiveFeedbackLedger {
         cached=null
         return true
     }
+    fun detachedCopy():AdaptiveFeedbackLedger = AdaptiveFeedbackLedger().also { it.restore(events(),recent,previous) }
     fun snapshot():Snapshot {
         cached?.let { return it }
         val events=events()
@@ -72,16 +73,18 @@ internal class AdaptiveFeedbackLedger {
     }
     internal class Snapshot(private val model:AdaptiveRadioModel,private val events:List<AdaptiveEvidence>,
         private val recent:Int,private val previous:Int) {
+        private val byArtist=events.groupBy { it.artist }
+        private val byTrack=events.groupBy { it.track }
+        private val neutral=model.score(DoubleArray(AdaptiveRadioModel.INPUTS))
         val confidence:Double get()=(events.size/30.0).coerceIn(0.0,1.0)
         fun adjustment(seed:Int,artist:Int,track:Int):Double {
             if(events.size<3) return 0.0
-            val matching=events.filter { it.artist==artist || it.track==track }
+            val matching=byArtist[artist].orEmpty()+byTrack[track].orEmpty().filter { it.artist!=artist }
             // No promotion for unobserved identities merely because the MLP bias rose.
             if(matching.isEmpty()) return 0.0
             val prior=if(seed==recent) previous else recent
             val contextFree=model.score(AdaptiveRadioModel.features(artist,track,0,0))
             val contextual=model.score(AdaptiveRadioModel.features(artist,track,seed,prior))
-            val neutral=model.score(DoubleArray(AdaptiveRadioModel.INPUTS))
             val neural=((contextFree*0.6+contextual*0.4)-neutral).coerceIn(-0.5,0.5)*2
             var sum=0.0
             var mass=0.0
