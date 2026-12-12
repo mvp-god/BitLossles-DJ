@@ -29,8 +29,8 @@ internal object SoundalikeCategories {
     fun isLocal(id: String) = id != "all" && id in labels
 }
 internal data class SoundalikeTrack(val title:String, val artist:String, val isrc:String = "", val match:Int? = null) {
-    val identity get() = SoundalikeRules.key(artist) + "|" + SoundalikeRules.key(title)
-    val id get() = isrc.uppercase(Locale.ROOT).replace("-", "").takeIf { it.matches(Regex("[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")) } ?: identity
+    val identity = SoundalikeRules.key(artist) + "|" + SoundalikeRules.key(title)
+    val id = isrc.uppercase(Locale.ROOT).replace("-", "").takeIf { it.matches(Regex("[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")) } ?: identity
 }
 internal object SoundalikeRules {
     fun key(value: String) = Normalizer.normalize(value, Normalizer.Form.NFD)
@@ -237,17 +237,17 @@ internal class SoundalikeRadioStation(private val seed:Song) {
         }
         // Reuse resolved catalogue tracks across categories. Main gets the
         // first request in similarity/discovery, not the Listeners-only fast path.
-        if((id=="sa-similar" || id=="sa-discover") && main==null) {
+        if((id=="sa-similar" || id=="sa-discover") && main.orEmpty().isEmpty()) {
             try { main=boundedFetch("main") }
             catch(e:CancellationException) { throw e }
             catch(_:NativeRadioException) { }
         }
-        if(listeners==null) {
+        if(listeners.orEmpty().isEmpty()) {
             try { listeners=boundedFetch("listeners") }
             catch(e:CancellationException) { throw e }
             catch(e:NativeRadioException) { if(id=="sa-known") throw e }
         }
-        if((!quickStart || listeners.orEmpty().isEmpty() || id=="sa-similar" || id=="sa-discover") && main==null) {
+        if((!quickStart || listeners.orEmpty().isEmpty() || id=="sa-similar" || id=="sa-discover") && main.orEmpty().isEmpty()) {
             try { main=boundedFetch("main") }
             catch(e:CancellationException) { throw e }
             catch(e:NativeRadioException) { if(listeners.orEmpty().isEmpty() || id=="sa-discover" || id=="sa-similar") throw e }
