@@ -174,9 +174,10 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
         val discovery = categoryId == "sa-discover" || mode == SmartRadioMode.DISCOVER
         val snapshot=RadioPreferenceMemory.state.value
         val familiar = if(discovery || categoryId=="sa-known") ListeningStats.summary(ReplayPeriod.ALL_TIME).songs.map { it.song } else emptyList()
-        val protected = existing + used.values + if(discovery) familiar else emptyList()
+        val protected = existing + used.values + (if(discovery) familiar else emptyList())
         val exposure=family.exposure(categoryId)
         val disliked = LikeState.overrides.value.filterValues { it == LikeStatus.DISLIKE }.keys
+        var cachedFallback=emptyList<Song>()
         if(quickStart) {
             val cached=family.preview(mode,categoryId,audioPolicy).filter { song ->
                 song.videoId !in disliked && !RadioPreferenceMemory.blocked(song) &&
@@ -185,6 +186,8 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
                     HybridRadioIntelligence.cachedStillEligible(seed,song,audioPolicy) &&
                     (!discovery || RadioPreferenceMemory.rating(song)!=LikeStatus.LIKE)
             }.take(limit)
+            cachedFallback=cached
+            if(snapshot.profile!=RadioPreferenceMemory.state.value.profile) return emptyList()
             if(RecoveryRanking.cacheReady(cached.size,limit)) {
                 hybridLabel="BitChord · memoria de la estación"
                 return cached
@@ -220,9 +223,11 @@ internal class SmartRadioStation(val seed: Song, val mode: SmartRadioMode,
             audioPolicy,limit,nativeFilter!=null,quickStart,appliedNativeCategory,familiar,exposure)
         val latest=RadioPreferenceMemory.state.value
         if(snapshot.profile!=latest.profile) return emptyList()
-        if(snapshot.entries==latest.entries) family.remember(mode,categoryId,audioPolicy,selected)
+        val result=if(selected.isEmpty() && snapshot.entries==latest.entries) cachedFallback else selected
+        if(result.isNotEmpty() && selected.isEmpty()) hybridLabel="BitChord · reserva de la estación"
+        if(snapshot.entries==latest.entries) family.remember(mode,categoryId,audioPolicy,result)
         android.util.Log.i("SmartRadio","category=$categoryId native=${native.size} soundalike=${similar.size} accepted=${selected.size} strict=${audioPolicy.strictGenre}")
-        return selected
+        return result
     }
 
     private var appliedNativeCategory=false
