@@ -27,7 +27,7 @@ internal object SmartRadioSession {
     }
     fun publish(station: SmartRadioStation) {
         if (station.soundalikeActive) {
-            val filters = station.nativeFilters.distinct()
+            val filters = station.nativeFilters.distinct().filterNot { RadioDiversity.isPopular(SmartRadioRanker.normalize(it.label)) }
             if (filters != endpoints.values.toList()) {
                 epoch++
                 endpoints = filters.mapIndexed { i, filter -> "native-$epoch-$i" to filter }.toMap()
@@ -35,7 +35,7 @@ internal object SmartRadioSession {
             val base = SoundalikeCategories.labels.toList()
             val extra = endpoints.filterValues { filter ->
                 val label = com.music.bitchord.playback.SmartRadioRanker.normalize(filter.label)
-                label in setOf("popular","populares","hits","fiesta","party","relax","chill","melancolicas","sad","tristes")
+                label in setOf("fiesta","party","relax","chill","melancolicas","sad","tristes")
             }.map { it.key to it.value.label }
             categories.value = base + extra
             selectedCategory.value = station.categoryId.takeIf { id -> categories.value.any { it.first == id } } ?: "all"
@@ -45,7 +45,7 @@ internal object SmartRadioSession {
             selectedCategory.value = station.categoryId
             return
         }
-        val filters = station.nativeFilters.distinct()
+        val filters = station.nativeFilters.distinct().filterNot { RadioDiversity.isPopular(SmartRadioRanker.normalize(it.label)) }
         if(filters == endpoints.values.toList() && categories.value.none { SoundalikeCategories.isLocal(it.first) }) {
             selectedCategory.value = "all"
             return
