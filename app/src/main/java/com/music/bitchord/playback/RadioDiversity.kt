@@ -3,6 +3,7 @@ package com.music.bitchord.playback
 /** Stable score computation and soft, bounded cross-category diversity. */
 internal object RadioDiversity {
     const val MAX_EXPOSURES_PER_CATEGORY=60
+    fun recordingKey(artist:String,title:String)=SoundalikeRules.key(artist)+"|"+SoundalikeRules.key(title)
     fun <T> rank(rows:List<T>,score:(T)->Double):List<T> =
         rows.map { it to score(it) }.sortedByDescending { it.second }.map { it.first }
     fun penalty(exposures:Int):Double = if(exposures<=0) 0.0 else 0.10+0.035*(exposures-1).coerceAtMost(3)
