@@ -3926,7 +3926,7 @@ class PlaybackService : MediaLibraryService() {
         radioTabs[key]=RadioTabState(station,pending.take(SmartRadioRanker.MAX_PENDING),smartPendingTarget,stamp)
         while(radioTabs.size>12) radioTabs.remove(radioTabs.keys.first())
     }
-    private fun restoredRadioRows(rows:List<Song>,protected:List<Song>,station:SmartRadioStation,
+    private suspend fun restoredRadioRows(rows:List<Song>,protected:List<Song>,station:SmartRadioStation,
         policy:SmartRadioAudioPolicy,limit:Int):List<Song> {
         val disliked=LikeState.overrides.value.filterValues { it==LikeStatus.DISLIKE }.keys
         val discovery=station.categoryId=="sa-discover"
